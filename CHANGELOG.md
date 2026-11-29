@@ -18,12 +18,20 @@ Notable changes to this project. Format: [Keep a Changelog](http://keepachangelo
 See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog-emoji/master/CHANGELOG.md
 -->
 
-## [Unreleased]
+## [0.10.0] - 2026-11-29
 
 ### 🚨 Changed
 
 - The action rule `url` is marked `x-mcp-destination` in the OpenAPI schema and the MCP tool schemas. The gateway reads the marker to show it first and in full on the approval prompt. No request or response changes. Needs `shellui-django` 0.9.0.
 - The contract test fails when a new write-tool argument named like a destination (`*url`, `*uri`, `*host`, `*email`, `*domain`, `*origin`, `redirect*`, `callback*`) is neither marked `x-mcp-destination` nor on a short allow-list, and the tools now declare `destinations_declared` so the approval prompt does not warn about them. No request or response changes. `connector_settings` stays free-form, so a test pins the keys the service accepts (`display_name`, `external_root_path`, `tenant_id`, `site_id`, `drive_id`, `resource_id`).
+- `shellui-django` 0.8.0 with Django 6.1.3, Django REST framework 3.18.3 and drf-spectacular 0.30.0. The shellui-django pins are exact, so these move together.
+- gunicorn 27.0.1. A request whose `Transfer-Encoding` does not end with `chunked` (for example `identity` alone) now gets HTTP 400. No gunicorn setting changed.
+- Connector writes, quota changes, and Shellui Actions admin calls from an agent follow its creator's live role. An agent whose creator is a company owner has owner access, and any other agent gets 403. A human company-owner JWT is unchanged.
+- An agent now needs a person's approval, in every access mode including `full`, to: create or update an Actions webhook, change any quota, mount an outside bucket (create a connector, which carries credentials), and move, copy or rename a file or folder so that anyone could read something they could not read before (keys are normalized first, folders and their markers are included, files already in a folder that a marker is moved or copied onto are included, and a source or destination that cannot be resolved asks). The check runs after the real write, in the same transaction and under a per-company lock, and rolls back if access widened. An error answer after the write rolls it back too, and a copy whose check did not run asks. It is bounded (300 objects, 3000 access checks, 2.5 seconds) and asks beyond that, with the reason in the prompt. Changing or deleting a connector, deleting a webhook and other destructive calls already needed approval. A read only agent is still refused. The approval is single use and bound to the exact arguments.
+- Deploy notes: `AWS_S3_ENDPOINT_URL` must be a public URL that clients can reach, because private objects are always signed against it (an internal-only endpoint produces signed links nobody can open). A token with no `token_type` is no longer a bearer and now gets 401; refresh and setup tokens are refused the same way. Deploy Identity (#195) first.
+- Deploy note: files that earlier versions stored as user `0` stay in place and become visible to and manageable by company owners and staff. Migration `0008_unowned_agent_files` labels them, and `manage.py reassign_unowned_files --company N --user M [--prefix P] [--dry-run]` gives them to a person. See [MCP agents](docs/mcp.md#upgrading-files-stored-as-user-0). Deploy Identity (#195) first: it adds `creator_status` to the revocation snapshot. Storage on an older Identity treats every agent as a plain member.
+- Django 6.1 requires PostgreSQL 15 or newer, and drops 14. Check the database of any deployment before upgrading. CI runs PostgreSQL 18.
+- drf-spectacular 0.30 describes blank URL and slug fields as `oneOf` (the field's format or an empty string) in the OpenAPI schema. Generated clients and the published schema see that change. The API itself does not change.
 
 ### 🔒 Security
 
@@ -35,17 +43,6 @@ See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog
 - S3 signed URLs set `ResponseContentDisposition` and `ResponseContentType`. HTML, SVG, XML, scripts, and other active types are attachments with a safe content type. Raster images other than SVG, PDF, plain text, audio, and video stay inline.
 - Uploads stream to storage in 1 MiB chunks. `Content-Length` above the cap is rejected before the body is read. The cap is the lower of the bucket `file_size_limit` and `MAX_UPLOAD_BYTES` (default 5 GiB). Multipart form uploads may declare up to 1 MiB above that cap for form framing.
 - Django 6.1.3 includes the Django security releases of October and November 2026, among them a fix for memory use when parsing large multipart uploads.
-
-### 🚨 Changed
-
-- `shellui-django` 0.8.0 with Django 6.1.3, Django REST framework 3.18.3 and drf-spectacular 0.30.0. The shellui-django pins are exact, so these move together.
-- gunicorn 27.0.1. A request whose `Transfer-Encoding` does not end with `chunked` (for example `identity` alone) now gets HTTP 400. No gunicorn setting changed.
-- Connector writes, quota changes, and Shellui Actions admin calls from an agent follow its creator's live role. An agent whose creator is a company owner has owner access, and any other agent gets 403. A human company-owner JWT is unchanged.
-- An agent now needs a person's approval, in every access mode including `full`, to: create or update an Actions webhook, change any quota, mount an outside bucket (create a connector, which carries credentials), and move, copy or rename a file or folder so that anyone could read something they could not read before (keys are normalized first, folders and their markers are included, files already in a folder that a marker is moved or copied onto are included, and a source or destination that cannot be resolved asks). The check runs after the real write, in the same transaction and under a per-company lock, and rolls back if access widened. An error answer after the write rolls it back too, and a copy whose check did not run asks. It is bounded (300 objects, 3000 access checks, 2.5 seconds) and asks beyond that, with the reason in the prompt. Changing or deleting a connector, deleting a webhook and other destructive calls already needed approval. A read only agent is still refused. The approval is single use and bound to the exact arguments.
-- Deploy notes: `AWS_S3_ENDPOINT_URL` must be a public URL that clients can reach, because private objects are always signed against it (an internal-only endpoint produces signed links nobody can open). A token with no `token_type` is no longer a bearer and now gets 401; refresh and setup tokens are refused the same way. Deploy Identity (#195) first.
-- Deploy note: files that earlier versions stored as user `0` stay in place and become visible to and manageable by company owners and staff. Migration `0008_unowned_agent_files` labels them, and `manage.py reassign_unowned_files --company N --user M [--prefix P] [--dry-run]` gives them to a person. See [MCP agents](docs/mcp.md#upgrading-files-stored-as-user-0). Deploy Identity (#195) first: it adds `creator_status` to the revocation snapshot. Storage on an older Identity treats every agent as a plain member.
-- Django 6.1 requires PostgreSQL 15 or newer, and drops 14. Check the database of any deployment before upgrading. CI runs PostgreSQL 18.
-- drf-spectacular 0.30 describes blank URL and slug fields as `oneOf` (the field's format or an empty string) in the OpenAPI schema. Generated clients and the published schema see that change. The API itself does not change.
 
 ### 🏗 Chore
 
