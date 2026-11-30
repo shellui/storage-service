@@ -8,6 +8,7 @@ from drf_spectacular.views import (
     SpectacularRedocView,
     SpectacularSwaggerView,
 )
+from shellui_django.admin_sso.urls import admin_urlpatterns
 
 from apps.actions.company_deletion_views import CompanyDeletionView
 from apps.storage.mcp_oauth import OAuthProtectedResourceMetadataView
@@ -59,7 +60,7 @@ urlpatterns = [
 ]
 
 if settings.DJANGO_ADMIN_ENABLED:
-    urlpatterns.insert(1, path('admin/', storage_admin_site.urls))
+    urlpatterns[1:1] = admin_urlpatterns(storage_admin_site)
 
 if settings.WEBDAV_ENABLED:
     urlpatterns.append(
