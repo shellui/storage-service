@@ -229,6 +229,20 @@ Set `EMAIL_SERVICE_API_KEY` to forward storage events to email-service. An empty
 | `SENTRY_RELEASE` | the package version | Sentry release tag |
 | `SENTRY_TRACES_SAMPLE_RATE` | `0` | Share of requests traced. `0` reports errors only |
 
+## Django admin sign-in with Shellui
+
+| Variable | Default |
+| --- | --- |
+| `ADMIN_SSO_CLIENT_ID` | empty |
+| `ADMIN_SSO_CLIENT_SECRET` | empty |
+| `ADMIN_SSO_ISSUER` | `https://id.shellui.com` |
+| `ADMIN_SSO_JWKS` | empty |
+| `ADMIN_SSO_REDIRECT_URI` | empty |
+
+With `ADMIN_SSO_CLIENT_ID` and `ADMIN_SSO_CLIENT_SECRET` set, `/admin/` shows **Connect with Shellui** first. Staff sign in on identity with their email, password and authenticator code, and the service checks the RS256 `id_token` (issuer, audience, nonce, `amr` with `otp`, and `is_staff` or `is_superuser`). Users are matched by identity subject. Staff flags follow identity on every sign-in. The username and password form stays below the button for accounts made with `createsuperuser`. Without a client ID only that form is shown.
+
+Register the service on identity as an `OIDC_CLIENTS` entry with `"shellui_staff_admin": true` and the redirect URI `https://<service host>/admin/sso/callback/`. `ADMIN_SSO_ISSUER` is the identity origin, `https://id.shellui.com` by default. `ADMIN_SSO_JWKS` pins its JWKS on one line. Empty fetches `{issuer}/.well-known/jwks.json`. Set `ADMIN_SSO_REDIRECT_URI` when the callback URL seen by the service differs from the registered one. Run `migrate` once: it adds the `shellui_admin_sso_adminssolink` table. See `docs/admin-sso.md` in [shellui-django](https://github.com/shellui/django-commons).
+
 ## OpenTelemetry
 
 Telemetry is off until `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Traces, metrics, and log fields then export over OTLP/HTTP protobuf. Leave the endpoint empty for local development. Gunicorn, the Celery worker (including embedded beat), and management commands all use the same setup. `service.version` is the storage-service package version.

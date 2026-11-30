@@ -25,7 +25,7 @@ dependencies = [
     "sqlparse==0.6.1",
     "celery==5.7.0",
     "djangorestframework-simplejwt==5.5.1",
-    "shellui-django[mcp,otel]==0.9.0",
+    "shellui-django[mcp,otel]==0.10.0",
 ]
 
 [dependency-groups]
@@ -33,3 +33,7 @@ dev = []
 
 [tool.uv]
 package = false
+
+[tool.uv.sources]
+# Temporary: shellui-django 0.10.0 is not on PyPI yet. Remove this source once it is released.
+shellui-django = { url = "https://github.com/shellui/django-commons/archive/26caf46f3bec783aace72d4fb5326a2305fdbe1a.tar.gz" }

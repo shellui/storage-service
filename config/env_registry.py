@@ -132,6 +132,11 @@ OPTIONAL = (
     Var('GUNICORN_KEEP_ALIVE', '75'),
     Var('GUNICORN_MAX_REQUESTS', '1000'),
     Var('GUNICORN_MAX_REQUESTS_JITTER', '200'),
+    Var('ADMIN_SSO_CLIENT_ID', '', 'Django admin sign-in with Shellui. Off until ADMIN_SSO_CLIENT_ID is set'),
+    Var('ADMIN_SSO_CLIENT_SECRET', ''),
+    Var('ADMIN_SSO_ISSUER', 'https://id.shellui.com'),
+    Var('ADMIN_SSO_JWKS', ''),
+    Var('ADMIN_SSO_REDIRECT_URI', ''),
 )
 
 # Read by Docker Compose only, not by the app.
