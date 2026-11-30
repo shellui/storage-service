@@ -1140,15 +1140,15 @@ wheels = [
 
 [[package]]
 name = "shellui-django"
-version = "0.9.0"
+version = "0.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
     { name = "djangorestframework" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/59/9b/6920f9e8ff204d9a461fb38896a1ca31f717bf0d2e7a690dae6572775042/shellui_django-0.9.0.tar.gz", hash = "sha256:4844296bce30cd7ed8f0be0790cdafa788a1bc1740b86200b723d0f59467be02", size = 84721, upload-time = "2026-11-28T07:08:12.424Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c8/6d/829051a69ea7d435c2e756a593f97defd2d2e424f33497a98fe20e7e5ede/shellui_django-0.10.0.tar.gz", hash = "sha256:1160b3fc50635e51d9c3e9b0e987ba5f5358f87bb339fb5339b8923cbf1e587d", size = 94353, upload-time = "2026-11-30T10:22:35.574Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b8/ae/6ee154a5729432fbedfed3236f77e27e9d56bd6a62c1b0c0e61e399b1d5d/shellui_django-0.9.0-py3-none-any.whl", hash = "sha256:7e3e8de7675d09915d68c893875b411bd1f3b12df14896ba49c84e20f95d66b2", size = 62204, upload-time = "2026-11-28T07:08:10.975Z" },
+    { url = "https://files.pythonhosted.org/packages/d9/8f/15e85d2bcfcd2a7e1c66b4db31750f850d4d2e55df3952c640fa570970f3/shellui_django-0.10.0-py3-none-any.whl", hash = "sha256:2b9b8ca47b8438219f29a7aa8ca49bbc50e0d2f07c73762c8570e7cd38edccd8", size = 71570, upload-time = "2026-11-30T10:22:34.351Z" },
 ]
 
 [package.optional-dependencies]
@@ -1237,7 +1237,7 @@ requires-dist = [
     { name = "redis", specifier = "==8.2.0" },
     { name = "requests", specifier = "==2.34.2" },
     { name = "sentry-sdk", specifier = "==2.77.0" },
-    { name = "shellui-django", extras = ["mcp", "otel"], specifier = "==0.9.0" },
+    { name = "shellui-django", extras = ["mcp", "otel"], specifier = "==0.10.0" },
     { name = "sqlparse", specifier = "==0.6.1" },
     { name = "whitenoise", specifier = "==6.12.0" },
 ]
