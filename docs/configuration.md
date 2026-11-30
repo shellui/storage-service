@@ -146,7 +146,6 @@ REDIS_URL=redis://redis:6379/0
 | `SCHEDULER_ENABLED` | `true` | `false` keeps the Celery worker out of this container |
 | `CELERY_BROKER_URL` | `REDIS_URL` | A different Redis for the jobs. Does not replace `REDIS_URL` |
 | `CELERY_WORKER_CONCURRENCY` | `2` | Threads in the worker |
-| `CELERY_BEAT_SCHEDULE_FILE` | `/tmp/celerybeat-schedule` | Beat schedule state file |
 
 Schedules, locks, and the staff API are in [Scheduled jobs](maintenance-jobs.md).
 
@@ -245,7 +244,7 @@ Register the service on identity as an `OIDC_CLIENTS` entry with `"shellui_staff
 
 ## OpenTelemetry
 
-Telemetry is off until `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Traces, metrics, and log fields then export over OTLP/HTTP protobuf. Leave the endpoint empty for local development. Gunicorn, the Celery worker (including embedded beat), and management commands all use the same setup. `service.version` is the storage-service package version.
+Telemetry is off until `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Traces, metrics, and log fields then export over OTLP/HTTP protobuf. Leave the endpoint empty for local development. Gunicorn, the Celery worker, Celery beat, and management commands all use the same setup. `service.version` is the storage-service package version.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |

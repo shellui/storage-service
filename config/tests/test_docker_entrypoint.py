@@ -27,6 +27,19 @@ _SERVICE_STUB = textwrap.dedent(
     #!/usr/bin/env bash
     name="$(basename "$0")"
     echo "${name} $*" >> "${STUB_LOG}"
+    sub=""
+    for arg in "$@"; do
+      case "$arg" in
+        worker|beat) sub="$arg"; break ;;
+      esac
+    done
+    if [ -n "${sub}" ]; then
+      subvar="STUB_$(echo "${name}_${sub}" | tr '[:lower:]' '[:upper:]')_EXIT"
+      if [ -n "${!subvar:-}" ]; then
+        sleep 0.2
+        exit "${!subvar}"
+      fi
+    fi
     var="STUB_$(echo "${name}" | tr '[:lower:]' '[:upper:]')_EXIT"
     if [ -n "${!var:-}" ]; then
       sleep 0.2
@@ -35,6 +48,15 @@ _SERVICE_STUB = textwrap.dedent(
     # The sleep must not keep the test's stdout/stderr pipes open after we exit.
     sleep 30 >/dev/null 2>&1 &
     sleeper=$!
+    if [ -n "${STUB_IGNORE_TERM:-}" ]; then
+      # Stay up after SIGTERM so the entrypoint must SIGKILL us.
+      trap 'echo "${name} TERM" >> "${STUB_LOG}"' TERM
+      while true; do
+        wait "${sleeper}" 2>/dev/null || true
+        sleep 30 >/dev/null 2>&1 &
+        sleeper=$!
+      done
+    fi
     trap 'echo "${name} TERM" >> "${STUB_LOG}"; kill "${sleeper}"; exit 0' TERM
     wait
     '''
@@ -87,6 +109,7 @@ class DockerEntrypointTests(SimpleTestCase):
             'MEDIA_ROOT': str(self.tmp / 'media'),
             'APP_USER': 'appuser',
             'HOME': str(self.tmp),
+            'WORKER_MODE_MARKER': str(self.tmp / 'worker-mode'),
         }
 
     def _env(self, **extra):
@@ -108,6 +131,10 @@ class DockerEntrypointTests(SimpleTestCase):
 
     def started(self, name):
         return [line for line in self.calls() if line.startswith(f'{name} ') and line != f'{name} TERM']
+
+    def celery_started(self, subcommand):
+        token = f' {subcommand} '
+        return [line for line in self.started('celery') if token in f' {line} ']
 
     def assert_dropped_privileges(self, command):
         matches = [
@@ -162,12 +189,18 @@ class DockerEntrypointTests(SimpleTestCase):
         self.assertIn('python manage.py migrate --noinput', calls)
         self.assertIn('python manage.py check --deploy', calls)
         self.assertIn('gunicorn TERM', calls)
-        self.assertIn('celery TERM', calls)
-        celery_args = self.started('celery')[0]
-        self.assertIn('-A config --quiet worker --beat', celery_args)
-        self.assertIn('--schedule /tmp/celerybeat-schedule', celery_args)
-        self.assertIn('--pool threads --concurrency 2', celery_args)
-        self.assertIn('--hostname storage-service@%h', celery_args)
+        self.assertGreaterEqual(calls.count('celery TERM'), 2)
+        self.assertEqual(len(self.started('celery')), 2)
+        worker_args = self.celery_started('worker')[0]
+        beat_args = self.celery_started('beat')[0]
+        self.assertIn('-A config --quiet worker', worker_args)
+        self.assertNotIn('--beat', worker_args)
+        self.assertNotRegex(worker_args, r'--schedule(?:\s|=|$)')
+        self.assertIn('--pool threads --concurrency 2', worker_args)
+        self.assertIn('--hostname storage-service@%h', worker_args)
+        self.assertIn('-A config --quiet beat', beat_args)
+        self.assertIn('--scheduler celery.beat.Scheduler', beat_args)
+        self.assertNotRegex(beat_args, r'--schedule(?:\s|=|$)')
         self.assertIn('config.wsgi:application', self.started('gunicorn')[0])
         self.assertIn('--timeout 120', self.started('gunicorn')[0])
         self.assertIn('--workers 2', self.started('gunicorn')[0])
@@ -175,11 +208,107 @@ class DockerEntrypointTests(SimpleTestCase):
         self.assert_dropped_privileges('celery')
         self.assert_access_log_omits_query_and_referer()
 
+
+    def test_web_stop_kills_a_child_that_ignores_sigterm(self):
+        proc = subprocess.Popen(
+            ['bash', str(ENTRYPOINT)],
+            env=self._env(
+                REDIS_URL='redis://redis:6379/0',
+                STUB_IGNORE_TERM='1',
+                STOP_GRACE_SECONDS='1',
+            ),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            self.assertTrue(
+                self.wait_for(lambda: self.started('gunicorn') and self.started('celery')),
+                self.calls(),
+            )
+            time.sleep(0.3)
+            started_at = time.monotonic()
+            proc.send_signal(signal.SIGTERM)
+            _, stderr = proc.communicate(timeout=10)
+            elapsed = time.monotonic() - started_at
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+
+        self.assertEqual(proc.returncode, 0, stderr)
+        self.assertIn('did not stop, sending SIGKILL', stderr)
+        self.assertIn('entrypoint: stopped', stderr)
+        # 1s grace plus a small margin for the 0.2s poll loop.
+        self.assertLess(elapsed, 4)
+
+
+    def test_web_stop_uses_default_grace_when_STOP_GRACE_SECONDS_is_invalid(self):
+        for value in ('10s', '12abc', '15 ', '0', '99999999999999999999'):
+            with self.subTest(STOP_GRACE_SECONDS=value):
+                if self.log.exists():
+                    self.log.write_text('')
+                proc = subprocess.Popen(
+                    ['bash', str(ENTRYPOINT)],
+                    env=self._env(
+                        REDIS_URL='redis://redis:6379/0',
+                        STUB_IGNORE_TERM='1',
+                        STOP_GRACE_SECONDS=value,
+                    ),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    start_new_session=True,
+                )
+                try:
+                    self.assertTrue(
+                        self.wait_for(
+                            lambda: self.started('gunicorn') and self.started('celery')
+                        ),
+                        self.calls(),
+                    )
+                    time.sleep(0.3)
+                    proc.send_signal(signal.SIGTERM)
+                    try:
+                        _, stderr = proc.communicate(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        # Still within the 30s default, so the entrypoint has not SIGKILLed yet.
+                        # Kill the process group: stubs that ignore SIGTERM would otherwise
+                        # keep the pipes open after we kill only the entrypoint.
+                        os.killpg(proc.pid, signal.SIGKILL)
+                        _, stderr = proc.communicate()
+                        self.assertIn(
+                            'waiting up to 30s for processes to stop',
+                            stderr,
+                        )
+                        self.assertNotIn('did not stop, sending SIGKILL', stderr)
+                    else:
+                        self.fail(
+                            f'entrypoint exited too soon for STOP_GRACE_SECONDS={value!r}; '
+                            f'stderr={stderr}'
+                        )
+                finally:
+                    if proc.poll() is None:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            proc.kill()
+                        proc.communicate()
+
     def test_web_exits_when_the_scheduler_dies(self):
         result = self.run_entrypoint(REDIS_URL='redis://redis:6379/0', STUB_CELERY_EXIT='3')
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertIn('gunicorn TERM', self.calls())
         self.assertIn('a process exited with status 3', result.stderr)
+
+    def test_web_exits_when_beat_dies(self):
+        result = self.run_entrypoint(REDIS_URL='redis://redis:6379/0', STUB_CELERY_BEAT_EXIT='3')
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn('gunicorn TERM', self.calls())
+        self.assertIn('celery TERM', self.calls())
+        self.assertIn('a process exited with status 3', result.stderr)
+        self.assertTrue(self.celery_started('worker'))
+        self.assertTrue(self.celery_started('beat'))
 
     def test_web_exits_non_zero_when_gunicorn_exits(self):
         result = self.run_entrypoint(REDIS_URL='redis://redis:6379/0', STUB_GUNICORN_EXIT='0')
@@ -251,15 +380,28 @@ class DockerEntrypointTests(SimpleTestCase):
             STUB_CELERY_EXIT='0',
         )
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn('--concurrency 4', self.started('celery')[0])
+        self.assertIn('--concurrency 4', self.celery_started('worker')[0])
+        self.assertTrue(self.celery_started('beat'))
 
     def test_worker_mode_runs_only_the_scheduler(self):
         result = self.run_entrypoint('worker', REDIS_URL='redis://redis:6379/0', STUB_CELERY_EXIT='0')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(self.started('celery'))
+        # Unexpected exits are raised to 1 so Docker or Coolify restarts the container.
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(self.celery_started('worker'))
+        self.assertTrue(self.celery_started('beat'))
         self.assertFalse(self.started('gunicorn'))
         self.assertFalse(self.started('python'), 'worker mode leaves migrations to the web container')
         self.assert_dropped_privileges('celery')
+        self.assertIn('a process exited', result.stderr)
+        self.assertTrue((self.tmp / 'worker-mode').is_file())
+
+    def test_worker_mode_exits_when_beat_dies(self):
+        result = self.run_entrypoint('worker', REDIS_URL='redis://redis:6379/0', STUB_CELERY_BEAT_EXIT='3')
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn('a process exited with status 3', result.stderr)
+        self.assertTrue(self.celery_started('worker'))
+        self.assertTrue(self.celery_started('beat'))
+        self.assertFalse(self.started('gunicorn'))
 
     def test_worker_mode_in_production_without_redis_refuses_to_start(self):
         self.assert_refused_without_redis(self.run_entrypoint('worker', STUB_CELERY_EXIT='0'))
