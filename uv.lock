@@ -1141,12 +1141,15 @@ wheels = [
 [[package]]
 name = "shellui-django"
 version = "0.10.0"
-source = { url = "https://github.com/shellui/django-commons/archive/26caf46f3bec783aace72d4fb5326a2305fdbe1a.tar.gz" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
     { name = "djangorestframework" },
 ]
-sdist = { hash = "sha256:c501c3147ded9faec3a80bf77af730282ed720311afe00ebf392cef64881ef48" }
+sdist = { url = "https://files.pythonhosted.org/packages/c8/6d/829051a69ea7d435c2e756a593f97defd2d2e424f33497a98fe20e7e5ede/shellui_django-0.10.0.tar.gz", hash = "sha256:1160b3fc50635e51d9c3e9b0e987ba5f5358f87bb339fb5339b8923cbf1e587d", size = 94353, upload-time = "2026-11-30T10:22:35.574Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d9/8f/15e85d2bcfcd2a7e1c66b4db31750f850d4d2e55df3952c640fa570970f3/shellui_django-0.10.0-py3-none-any.whl", hash = "sha256:2b9b8ca47b8438219f29a7aa8ca49bbc50e0d2f07c73762c8570e7cd38edccd8", size = 71570, upload-time = "2026-11-30T10:22:34.351Z" },
+]
 
 [package.optional-dependencies]
 mcp = [
@@ -1167,27 +1170,6 @@ otel = [
     { name = "opentelemetry-instrumentation-requests" },
     { name = "opentelemetry-sdk" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "cryptography", marker = "extra == 'mcp'", specifier = ">=50.0.0" },
-    { name = "django", specifier = "==6.1.3" },
-    { name = "djangorestframework", specifier = "==3.18.3" },
-    { name = "djangorestframework-simplejwt", marker = "extra == 'mcp'", specifier = "==5.5.1" },
-    { name = "drf-spectacular", marker = "extra == 'mcp'", specifier = "==0.30.0" },
-    { name = "opentelemetry-api", marker = "extra == 'otel'", specifier = "==1.45.2" },
-    { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otel'", specifier = "==1.45.2" },
-    { name = "opentelemetry-instrumentation-celery", marker = "extra == 'otel'", specifier = "==0.66b2" },
-    { name = "opentelemetry-instrumentation-django", extras = ["asgi"], marker = "extra == 'otel'", specifier = "==0.66b2" },
-    { name = "opentelemetry-instrumentation-logging", marker = "extra == 'otel'", specifier = "==0.66b2" },
-    { name = "opentelemetry-instrumentation-psycopg", marker = "extra == 'otel'", specifier = "==0.66b2" },
-    { name = "opentelemetry-instrumentation-redis", marker = "extra == 'otel'", specifier = "==0.66b2" },
-    { name = "opentelemetry-instrumentation-requests", marker = "extra == 'otel'", specifier = "==0.66b2" },
-    { name = "opentelemetry-sdk", marker = "extra == 'otel'", specifier = "==1.45.2" },
-    { name = "pyjwt", marker = "extra == 'mcp'", specifier = ">=2.14.0" },
-    { name = "requests", marker = "extra == 'mcp'", specifier = ">=2.32.0" },
-]
-provides-extras = ["mcp", "otel"]
 
 [[package]]
 name = "six"
@@ -1255,7 +1237,7 @@ requires-dist = [
     { name = "redis", specifier = "==8.2.0" },
     { name = "requests", specifier = "==2.34.2" },
     { name = "sentry-sdk", specifier = "==2.77.0" },
-    { name = "shellui-django", extras = ["mcp", "otel"], url = "https://github.com/shellui/django-commons/archive/26caf46f3bec783aace72d4fb5326a2305fdbe1a.tar.gz" },
+    { name = "shellui-django", extras = ["mcp", "otel"], specifier = "==0.10.0" },
     { name = "sqlparse", specifier = "==0.6.1" },
     { name = "whitenoise", specifier = "==6.12.0" },
 ]
