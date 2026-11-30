@@ -1,8 +1,9 @@
 """
 Celery app for the scheduled jobs (``retry_webhooks`` and ``purge_expired_data``).
 
-The Docker entrypoint starts a worker with an embedded beat next to gunicorn, so a
-self-hosted install needs no cron setup. Redis (``REDIS_URL``) is the broker.
+The Docker entrypoint starts a Celery worker and a Celery beat process next to
+gunicorn, so a self-hosted install needs no cron setup. Redis (``REDIS_URL``) is
+the broker. Beat uses the in-memory scheduler (``CELERY_BEAT_SCHEDULER``).
 See docs/maintenance-jobs.md.
 
 This module only depends on Django settings named ``CELERY_*`` and
@@ -23,7 +24,7 @@ app.autodiscover_tasks()
 
 @worker_init.connect
 def _telemetry_on_worker(**kwargs):
-    """Celery worker (thread pool, with or without embedded beat)."""
+    """Celery worker (thread pool)."""
     from config.telemetry import setup_telemetry
 
     setup_telemetry()

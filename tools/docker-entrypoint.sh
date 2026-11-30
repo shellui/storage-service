@@ -2,8 +2,8 @@
 # Container entrypoint.
 #
 # Modes (first argument, default "web"):
-#   web     migrate, then gunicorn plus the scheduler (Celery worker with embedded beat)
-#   worker  only the scheduler; for a dedicated worker container from the same image
+#   web     migrate, then gunicorn plus the Celery worker and Celery beat
+#   worker  only the Celery worker and beat; for a dedicated worker container from the same image
 #   other   run the given command as appuser, for example: python manage.py shell
 #
 # Production (DEBUG false, the image default) requires REDIS_URL in web and worker modes:
@@ -16,9 +16,11 @@
 # The scheduler needs REDIS_URL (or CELERY_BROKER_URL). Set SCHEDULER_ENABLED=false to
 # keep it out of the web container. See docs/maintenance-jobs.md.
 #
-# Supervision: in web mode both processes run as children of this script. A SIGTERM or
-# SIGINT is forwarded to both, and if either one exits the other is stopped and the
-# container exits with that status, so Docker or Coolify restarts it.
+# Supervision: gunicorn, the Celery worker, and Celery beat run as children of this
+# script. A SIGTERM or SIGINT is forwarded to all of them, and if one exits the others
+# are stopped and the container exits with that status, so Docker or Coolify restarts it.
+# Beat is a process of its own, not a child of the worker, so a Beat crash restarts the
+# container.
 set -euo pipefail
 
 MODE="${1:-web}"
@@ -116,16 +118,11 @@ gunicorn_cmd() {
   )
 }
 
-scheduler_cmd() {
-  # One worker process with a small thread pool, plus beat embedded in it (-B).
-  # Threads keep memory low: a purge run (up to 5 minutes) never blocks webhook retries
-  # with the default concurrency of 2. The beat schedule file goes to /tmp, which is
-  # writable for appuser; losing it on restart only means beat starts a fresh schedule.
-  # --quiet drops the startup banner, which prints the broker URL.
-  SCHEDULER_ARGS=(
+worker_cmd() {
+  # One worker process with a small thread pool. --quiet drops the startup banner,
+  # which prints the broker URL.
+  WORKER_ARGS=(
     celery -A config --quiet worker
-    --beat
-    --schedule "${CELERY_BEAT_SCHEDULE_FILE:-/tmp/celerybeat-schedule}"
     --pool threads
     --concurrency "${CELERY_WORKER_CONCURRENCY:-2}"
     --hostname "storage-service@%h"
@@ -133,6 +130,29 @@ scheduler_cmd() {
     --without-mingle
     --without-heartbeat
   )
+}
+
+beat_cmd() {
+  # In-memory scheduler: no shelve or dbm schedule file. On Python 3.13 and later the
+  # default PersistentScheduler uses dbm.sqlite3, which can crash Beat with
+  # "locking protocol" while the worker stays up, so the container looks healthy
+  # after jobs have stopped. The schedule lives in CELERY_BEAT_SCHEDULE, so a restart
+  # starts a fresh schedule from those job definitions.
+  BEAT_ARGS=(
+    celery -A config --quiet beat
+    --scheduler celery.beat.Scheduler
+  )
+}
+
+start_scheduler_processes() {
+  worker_cmd
+  beat_cmd
+  log "starting Celery worker"
+  "${AS_APP[@]}" "${WORKER_ARGS[@]}" &
+  PIDS+=("$!")
+  log "starting Celery beat"
+  "${AS_APP[@]}" "${BEAT_ARGS[@]}" &
+  PIDS+=("$!")
 }
 
 PIDS=()
@@ -199,12 +219,9 @@ case "${MODE}" in
       exec "${AS_APP[@]}" "${GUNICORN_ARGS[@]}"
     fi
 
-    scheduler_cmd
     "${AS_APP[@]}" "${GUNICORN_ARGS[@]}" &
     PIDS+=("$!")
-    log "starting scheduler (Celery worker and beat)"
-    "${AS_APP[@]}" "${SCHEDULER_ARGS[@]}" &
-    PIDS+=("$!")
+    start_scheduler_processes
     supervise
     ;;
   worker)
@@ -214,9 +231,8 @@ case "${MODE}" in
       exit 1
     fi
     prepare_data_dir
-    scheduler_cmd
-    log "starting scheduler (Celery worker and beat)"
-    exec "${AS_APP[@]}" "${SCHEDULER_ARGS[@]}"
+    start_scheduler_processes
+    supervise
     ;;
   *)
     prepare_data_dir
