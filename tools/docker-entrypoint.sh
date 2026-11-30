@@ -17,8 +17,9 @@
 # keep it out of the web container. See docs/maintenance-jobs.md.
 #
 # Supervision: gunicorn, the Celery worker, and Celery beat run as children of this
-# script. A SIGTERM or SIGINT is forwarded to all of them, and if one exits the others
-# are stopped and the container exits with that status, so Docker or Coolify restarts it.
+# script. A SIGTERM or SIGINT is forwarded to all of them. If a child ignores SIGTERM, it is
+# SIGKILLed after 30 seconds. If one exits the others are stopped and the container
+# exits with that status, so Docker or Coolify restarts it.
 # Beat is a process of its own, not a child of the worker, so a Beat crash restarts the
 # container.
 set -euo pipefail
@@ -157,12 +158,54 @@ start_scheduler_processes() {
 
 PIDS=()
 STOP_SIGNAL=""
+# Marker read by tools/healthcheck.py: worker mode has no HTTP server.
+WORKER_MODE_MARKER="/tmp/storage-worker-mode"
+
 
 stop_children() {
   local pid
   for pid in "${PIDS[@]}"; do
     kill -TERM "${pid}" 2>/dev/null || true
   done
+}
+
+
+# Reap children after SIGTERM. Celery beat can ignore or delay SIGTERM (for
+# example a non-daemon telemetry thread), which would hang `wait` until Docker
+# SIGKILLs the container (exit 137). After a 30-second grace (tasks are acked
+# on receipt), SIGKILL any process that is still running so the container can
+# exit 0 on a clean stop.
+reap_or_kill() {
+  local grace=30
+  # Optional test hook (plain expansion, not a documented setting).
+  if [ -n "${STOP_GRACE_SECONDS-}" ]; then
+    grace="${STOP_GRACE_SECONDS}"
+  fi
+  local pid still
+  local deadline=$((SECONDS + grace))
+  while true; do
+    still=0
+    for pid in "${PIDS[@]}"; do
+      if kill -0 "${pid}" 2>/dev/null; then
+        still=1
+        break
+      fi
+    done
+    if [ "${still}" -eq 0 ]; then
+      break
+    fi
+    if [ "${SECONDS}" -ge "${deadline}" ]; then
+      for pid in "${PIDS[@]}"; do
+        if kill -0 "${pid}" 2>/dev/null; then
+          log "process ${pid} did not stop, sending SIGKILL"
+          kill -KILL "${pid}" 2>/dev/null || true
+        fi
+      done
+      break
+    fi
+    sleep 0.2
+  done
+  wait "${PIDS[@]}" 2>/dev/null || true
 }
 
 on_signal() {
@@ -183,7 +226,7 @@ supervise() {
   wait -n "${PIDS[@]}"
   status=$?
   stop_children
-  wait "${PIDS[@]}"
+  reap_or_kill
   set -e
   if [ -n "${STOP_SIGNAL}" ]; then
     log "stopped"
@@ -231,6 +274,7 @@ case "${MODE}" in
       exit 1
     fi
     prepare_data_dir
+    : > "${WORKER_MODE_MARKER}"
     start_scheduler_processes
     supervise
     ;;

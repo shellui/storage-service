@@ -48,6 +48,15 @@ _SERVICE_STUB = textwrap.dedent(
     # The sleep must not keep the test's stdout/stderr pipes open after we exit.
     sleep 30 >/dev/null 2>&1 &
     sleeper=$!
+    if [ -n "${STUB_IGNORE_TERM:-}" ]; then
+      # Stay up after SIGTERM so the entrypoint must SIGKILL us.
+      trap 'echo "${name} TERM" >> "${STUB_LOG}"' TERM
+      while true; do
+        wait "${sleeper}" 2>/dev/null || true
+        sleep 30 >/dev/null 2>&1 &
+        sleeper=$!
+      done
+    fi
     trap 'echo "${name} TERM" >> "${STUB_LOG}"; kill "${sleeper}"; exit 0' TERM
     wait
     '''
@@ -198,6 +207,40 @@ class DockerEntrypointTests(SimpleTestCase):
         self.assert_dropped_privileges('celery')
         self.assert_access_log_omits_query_and_referer()
 
+
+    def test_web_stop_kills_a_child_that_ignores_sigterm(self):
+        proc = subprocess.Popen(
+            ['bash', str(ENTRYPOINT)],
+            env=self._env(
+                REDIS_URL='redis://redis:6379/0',
+                STUB_IGNORE_TERM='1',
+                STOP_GRACE_SECONDS='1',
+            ),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            self.assertTrue(
+                self.wait_for(lambda: self.started('gunicorn') and self.started('celery')),
+                self.calls(),
+            )
+            time.sleep(0.3)
+            started_at = time.monotonic()
+            proc.send_signal(signal.SIGTERM)
+            _, stderr = proc.communicate(timeout=10)
+            elapsed = time.monotonic() - started_at
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+
+        self.assertEqual(proc.returncode, 0, stderr)
+        self.assertIn('did not stop, sending SIGKILL', stderr)
+        self.assertIn('entrypoint: stopped', stderr)
+        # 1s grace plus a small margin for the 0.2s poll loop.
+        self.assertLess(elapsed, 4)
+
     def test_web_exits_when_the_scheduler_dies(self):
         result = self.run_entrypoint(REDIS_URL='redis://redis:6379/0', STUB_CELERY_EXIT='3')
         self.assertEqual(result.returncode, 3, result.stderr)
@@ -296,6 +339,9 @@ class DockerEntrypointTests(SimpleTestCase):
         self.assertFalse(self.started('python'), 'worker mode leaves migrations to the web container')
         self.assert_dropped_privileges('celery')
         self.assertIn('a process exited', result.stderr)
+        marker = Path('/tmp/storage-worker-mode')
+        self.assertTrue(marker.is_file())
+        marker.unlink(missing_ok=True)
 
     def test_worker_mode_exits_when_beat_dies(self):
         result = self.run_entrypoint('worker', REDIS_URL='redis://redis:6379/0', STUB_CELERY_BEAT_EXIT='3')
