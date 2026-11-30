@@ -244,7 +244,7 @@ class DockerEntrypointTests(SimpleTestCase):
 
 
     def test_web_stop_uses_default_grace_when_STOP_GRACE_SECONDS_is_invalid(self):
-        for value in ('0', 'abc'):
+        for value in ('10s', '12abc', '15 ', '0', '99999999999999999999'):
             with self.subTest(STOP_GRACE_SECONDS=value):
                 if self.log.exists():
                     self.log.write_text('')
@@ -277,6 +277,10 @@ class DockerEntrypointTests(SimpleTestCase):
                         # keep the pipes open after we kill only the entrypoint.
                         os.killpg(proc.pid, signal.SIGKILL)
                         _, stderr = proc.communicate()
+                        self.assertIn(
+                            'waiting up to 30s for processes to stop',
+                            stderr,
+                        )
                         self.assertNotIn('did not stop, sending SIGKILL', stderr)
                     else:
                         self.fail(

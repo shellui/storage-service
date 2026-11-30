@@ -180,10 +180,11 @@ stop_children() {
 reap_or_kill() {
   local grace=30
   # Optional test hook (plain expansion, not a documented setting).
-  # Digits only, starting at 1; 0 or any other value keeps the default.
-  case "${STOP_GRACE_SECONDS-}" in
-    [1-9]|[1-9][0-9]*) grace="${STOP_GRACE_SECONDS}" ;;
-  esac
+  # 1-4 digit positive integers only (1-9999); anything else keeps the default.
+  if [[ "${STOP_GRACE_SECONDS-}" =~ ^[1-9][0-9]{0,3}$ ]]; then
+    grace="${STOP_GRACE_SECONDS}"
+  fi
+  log "waiting up to ${grace}s for processes to stop"
   local pid still
   local deadline=$((SECONDS + grace))
   while true; do
