@@ -159,7 +159,7 @@ start_scheduler_processes() {
 PIDS=()
 STOP_SIGNAL=""
 # Marker read by tools/healthcheck.py: worker mode has no HTTP server.
-WORKER_MODE_MARKER="/tmp/storage-worker-mode"
+WORKER_MODE_MARKER="${WORKER_MODE_MARKER:-/tmp/storage-worker-mode}"
 
 
 stop_children() {
@@ -178,9 +178,10 @@ stop_children() {
 reap_or_kill() {
   local grace=30
   # Optional test hook (plain expansion, not a documented setting).
-  if [ -n "${STOP_GRACE_SECONDS-}" ]; then
-    grace="${STOP_GRACE_SECONDS}"
-  fi
+  # Digits only, starting at 1; 0 or any other value keeps the default.
+  case "${STOP_GRACE_SECONDS-}" in
+    [1-9]|[1-9][0-9]*) grace="${STOP_GRACE_SECONDS}" ;;
+  esac
   local pid still
   local deadline=$((SECONDS + grace))
   while true; do
