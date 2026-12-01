@@ -18,6 +18,12 @@ Notable changes to this project. Format: [Keep a Changelog](http://keepachangelo
 See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog-emoji/master/CHANGELOG.md
 -->
 
+## [0.11.2] - 2026-12-01
+
+### 🛠 Improvements
+
+- `shellui-django` 0.10.1: the Django admin sign-in checks `azp` against the client ID whenever the `id_token` carries it, also with a single string `aud`. No migration.
+
 ## [0.11.1] - 2026-11-30
 
 ### 🐛 Bug Fixes
