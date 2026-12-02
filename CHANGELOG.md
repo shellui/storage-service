@@ -18,6 +18,12 @@ Notable changes to this project. Format: [Keep a Changelog](http://keepachangelo
 See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog-emoji/master/CHANGELOG.md
 -->
 
+## [0.11.3] - 2026-12-02
+
+### 🛠 Improvements
+
+- `shellui-django` 0.10.2: the admin **Connect with Shellui** button shows the official Shellui S mark to the left of the label, in the light and dark Django admin themes. No migration.
+
 ## [0.11.2] - 2026-12-01
 
 ### 🛠 Improvements
