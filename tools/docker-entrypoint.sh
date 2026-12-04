@@ -251,7 +251,8 @@ supervise() {
 # Root only chowns /app/data, then replaces itself with this script as appuser.
 # Later commands run directly: setpriv from a non-root uid fails.
 if [ "$(id -u)" -eq 0 ]; then
-  if [ "${STORAGE_ENTRYPOINT_DROPPED:-}" = 1 ]; then
+  # Internal re-exec marker, not a setting. Unset-only default so it stays out of the env registry.
+  if [ "${STORAGE_ENTRYPOINT_DROPPED-}" = 1 ]; then
     log "ERROR: still root after setpriv --no-new-privs."
     exit 1
   fi
