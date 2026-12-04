@@ -106,7 +106,12 @@ class VisibilityTests(TestCase):
 
         def write():
             if op == RENAME:
-                return rename_folder(bucket=self.bucket, source_path=body['from'], dest_path=body['to'])
+                return rename_folder(
+                    bucket=self.bucket,
+                    source_path=body['from'],
+                    dest_path=body['to'],
+                    principal=who,
+                )
             src_bucket, src = split(body['sourceKey'])
             dst_bucket, dst = split(body['destinationKey'])
             if op == MOVE:
@@ -352,7 +357,12 @@ class VisibilityCostTests(TestCase):
     def plain_queries(self, src: str, dst: str) -> int:
         """Queries of the rename itself, with no gate."""
         with CaptureQueriesContext(connection) as queries:
-            rename_folder(bucket=self.bucket, source_path=src, dest_path=dst)
+            rename_folder(
+                bucket=self.bucket,
+                source_path=src,
+                dest_path=dst,
+                principal=self.agent,
+            )
         return len(queries)
 
     def test_work_grows_with_the_objects_and_not_with_the_companys_other_grants(self):

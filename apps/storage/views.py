@@ -965,7 +965,12 @@ class ObjectPrefixView(APIView):
             safe_object_path(dest)
             assert_can_access_path(request.user, bucket, source, write=True)
             assert_can_access_path(request.user, bucket, dest, write=True)
-            result = rename_folder(bucket=bucket, source_path=source, dest_path=dest)
+            result = rename_folder(
+                bucket=bucket,
+                source_path=source,
+                dest_path=dest,
+                principal=request.user,
+            )
         except StorageError as exc:
             return _error(exc)
         except ValueError as exc:

@@ -296,7 +296,8 @@ def _subject_matches(grant: StorageAccessGrant, principal) -> bool:
     if grant.subject_type == StorageAccessGrant.SubjectType.COMPANY:
         return str(grant.subject_id) == str(int(company_id))
 
-    # Groups: reserved until identity-service exposes group membership claims.
+    # Groups are not matched. create_grant rejects subject_type=group until
+    # identity-service sends membership claims. Stored rows still do nothing.
     return False
 
 
@@ -432,6 +433,7 @@ def can_access_path(
     write: bool = False,
     admin: bool = False,
     object_id: str | None = None,
+    grants: list[StorageAccessGrant] | None = None,
 ) -> bool:
     """Path-aware check including folder and object grants."""
     return evaluate_access(
@@ -441,6 +443,7 @@ def can_access_path(
         object_id=object_id,
         write=write,
         admin=admin,
+        grants=grants,
     )
 
 
@@ -470,6 +473,7 @@ def assert_can_access_path(
     write: bool = False,
     admin: bool = False,
     object_id: str | None = None,
+    grants: list[StorageAccessGrant] | None = None,
 ) -> None:
     from .services import StorageError
 
@@ -480,6 +484,7 @@ def assert_can_access_path(
         write=write,
         admin=admin,
         object_id=object_id,
+        grants=grants,
     ):
         return
     raise StorageError(

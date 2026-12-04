@@ -884,6 +884,39 @@ class McpEndpointTests(TestCase):
         self.assertFalse(inside.json()['result']['isError'], inside.content)
         self.assertTrue(StorageObject.objects.filter(bucket=bucket, name='priv/sub2/t.txt').exists())
 
+    def test_agent_cannot_rename_another_members_private_prefix(self):
+        import io
+
+        from apps.storage.access import ensure_company_bucket
+        from apps.storage.models import StorageObject
+        from apps.storage.services import upload_object
+
+        bucket = ensure_company_bucket(company_id=10)
+        upload_object(
+            bucket=bucket,
+            path='notes/secret.pdf',
+            fileobj=io.BytesIO(b'secret'),
+            owner_id=1,
+            content_type='application/pdf',
+        )
+        response = self._tool_call(
+            'storage_v1_object_prefix_create',
+            path_params={'bucket_id': COMPANY_BUCKET_NAME},
+            body={'from': 'notes', 'to': 'moved/notes'},
+            mcp_access=ACCESS_FULL,
+            owner_user_id=2,
+            creator_status='member',
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        result = response.json()['result']
+        self.assertTrue(result.get('isError'), result)
+        self.assertIn('path_access_denied', result['content'][0]['text'])
+        self.assertNotEqual((result.get('meta') or {}).get('status'), 'pending')
+        self.assertTrue(StorageObject.objects.filter(bucket=bucket, name='notes/secret.pdf').exists())
+        self.assertFalse(
+            StorageObject.objects.filter(bucket=bucket, name='moved/notes/secret.pdf').exists()
+        )
+
     def _result_text(self, response) -> str:
         return json.dumps(response.json()['result'])
 

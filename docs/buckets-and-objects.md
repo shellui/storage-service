@@ -36,7 +36,7 @@ Other members see connector buckets on `GET /storage/v1/bucket`. Connector mount
 
 A folder is a path prefix. An empty folder is a `StorageObject` whose name ends with `.emptyFolderPlaceholder`. Uploading `hr/.emptyFolderPlaceholder` creates the `hr` folder. Grants on a folder point at that marker.
 
-`GET /storage/v1/object/prefix/company?prefix=hr` returns counts for that prefix. `POST` with `from` and `to` renames it. `DELETE` removes the prefix recursively. List objects with `POST /storage/v1/object/list/company`. Prefix stats omit objects you cannot read.
+`GET /storage/v1/object/prefix/company?prefix=hr` returns counts for that prefix. `POST` with `from` and `to` renames it. The caller must be able to write every object under the prefix, or the names stay as they are. `DELETE` removes the prefix recursively. List objects with `POST /storage/v1/object/list/company`. Prefix stats omit objects you cannot read.
 
 `GET /storage/v1/object/id/{uuid}` resolves a file or a folder marker by its stable id. That is the picker path: the id does not change when you rename the prefix.
 
