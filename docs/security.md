@@ -82,6 +82,10 @@ When `SENTRY_DSN` is set, events omit stack locals, request bodies, and cookies.
 
 Webhook envelopes, the event log, and the email body omit tokens, sign-in links, signed URLs, and secret-shaped fields.
 
+## Container user
+
+The image entrypoint starts as root so it can `chown` the data directory, then uses `setpriv` to run gunicorn, the Celery worker, and Celery beat as `appuser`. `USER` is omitted on purpose. A blanket `USER appuser` can fail on existing Coolify volumes that are still owned by root. Trivy `DS-0002` (the image user is root) is a known exception until that volume can be owned without a root helper.
+
 ## Webhook targets
 
 Outbound webhook URLs are checked for private, loopback, and non-global addresses. `ACTIONS_WEBHOOK_ALLOW_PRIVATE` defaults to false in every mode. Staff can allow one rule to call a private URL. See [Webhooks](actions.md).

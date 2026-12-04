@@ -207,6 +207,27 @@ class DockerEntrypointTests(SimpleTestCase):
         self.assert_dropped_privileges('gunicorn')
         self.assert_dropped_privileges('celery')
         self.assert_access_log_omits_query_and_referer()
+        self.assert_commands_run_as_appuser()
+
+    def assert_commands_run_as_appuser(self):
+        """gunicorn, the Celery worker, and Celery beat are prefixed with setpriv --reuid=appuser."""
+
+        def prefixed(*needles):
+            return [
+                line
+                for line in self.calls()
+                if line.startswith('setpriv --reuid=appuser ')
+                and all(needle in line for needle in needles)
+            ]
+
+        self.assertTrue(prefixed(' gunicorn '), self.calls())
+        self.assertTrue(prefixed(' celery ', ' worker '), self.calls())
+        self.assertTrue(prefixed(' celery ', ' beat '), self.calls())
+
+    def test_gunicorn_worker_and_beat_are_prefixed_with_setpriv_appuser(self):
+        result = self.run_entrypoint(REDIS_URL='redis://redis:6379/0', STUB_GUNICORN_EXIT='0')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assert_commands_run_as_appuser()
 
 
     def test_web_stop_kills_a_child_that_ignores_sigterm(self):

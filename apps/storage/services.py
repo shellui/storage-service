@@ -889,11 +889,13 @@ def rename_folder(
     bucket: Bucket,
     source_path: str,
     dest_path: str,
+    principal,
 ) -> dict:
     """
     Rename/move a virtual folder by rewriting every object name under the prefix.
 
     Folder/object grants stay attached via FK; resource_path() follows the new names.
+    Write access is checked on every object before any name changes. A denial rolls back.
     """
     src = safe_object_path(source_path).strip('/')
     dst = safe_object_path(dest_path).strip('/')
@@ -912,6 +914,21 @@ def rename_folder(
     objs = list(objects_under_prefix(bucket, src).select_for_update().order_by('name'))
     if not objs:
         raise StorageError('Folder not found', status=404, code='folder_not_found')
+
+    from .access import active_grants_for_company, assert_can_access_path
+
+    # One read of the company's grants, then a write check on every object.
+    # A per-object query would blow the agent gate's time budget on a large folder.
+    grants = active_grants_for_company(bucket.company_id)
+    for obj in objs:
+        assert_can_access_path(
+            principal,
+            bucket,
+            obj.name,
+            write=True,
+            object_id=str(obj.id),
+            grants=grants,
+        )
 
     if objects_under_prefix(bucket, dst).exists() or StorageObject.objects.filter(
         bucket=bucket, name=dst
