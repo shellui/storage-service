@@ -19,11 +19,22 @@ def build_storage_key(*, company_id: int, bucket_name: str, object_name: str, ob
 
     Layout: ``{prefix}/{company_id}/{bucket}/{uuid}/{basename}``
     Keeps user-facing paths in DB metadata while avoiding collisions on rename.
+    The key stays under ``STORAGE_KEY_PREFIX``. A ``..`` segment is rejected.
     """
     prefix = settings.STORAGE_KEY_PREFIX
     basename = PurePosixPath(object_name).name or 'blob'
-    parts = [p for p in (prefix, str(company_id), bucket_name, str(object_id), basename) if p]
-    return '/'.join(parts)
+    parts: list[str] = []
+    for raw in (prefix, str(company_id), bucket_name, str(object_id), basename):
+        if not raw:
+            continue
+        for segment in str(raw).replace('\\', '/').split('/'):
+            if segment in {'', '.', '..'}:
+                raise ValueError('Storage key must stay under the storage prefix.')
+            parts.append(segment)
+    key = '/'.join(parts)
+    if prefix and not (key == prefix or key.startswith(prefix + '/')):
+        raise ValueError('Storage key must stay under the storage prefix.')
+    return key
 
 
 def content_etag(data: bytes) -> str:
