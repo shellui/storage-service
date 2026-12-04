@@ -72,6 +72,11 @@ RUN DEBUG=true \
     IDENTITY_JWKS_URL=http://localhost:8000/.well-known/jwks.json \
     uv run python manage.py collectstatic --noinput --skip-checks
 
+# The entrypoint starts as root only so it can chown the data directory, then
+# setpriv drops to appuser before gunicorn, the Celery worker, and Celery beat.
+# USER is omitted on purpose: a blanket USER appuser breaks existing Coolify
+# volumes that are still root-owned. Trivy DS-0002 stays a known exception
+# until that volume can be owned without a root helper.
 RUN useradd --create-home --shell /bin/bash appuser \
     && chown -R appuser:appuser /app \
     && chmod +x /app/tools/docker-entrypoint.sh

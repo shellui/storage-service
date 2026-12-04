@@ -359,7 +359,7 @@ class AccessGrantSerializer(serializers.Serializer):
 class AccessGrantCreateSerializer(serializers.Serializer):
     subject_type = serializers.ChoiceField(
         choices=StorageAccessGrant.SubjectType.choices,
-        help_text='Who the grant applies to: user, group, or company.',
+        help_text='Who the grant applies to: user or company. group is rejected.',
     )
     subject_id = serializers.CharField()
     resource_type = serializers.ChoiceField(

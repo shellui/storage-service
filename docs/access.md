@@ -14,12 +14,12 @@ A grant is a `StorageAccessGrant` row. The API still sends `resource_id` as a pa
 
 | Field | Values |
 | --- | --- |
-| Subject | `user`, `group`, or `company`. `group` is stored and not evaluated |
+| Subject | `user` or `company`. `group` returns 400 `group_grants_unsupported` |
 | Resource | `bucket` (no object), `folder` (the `.emptyFolderPlaceholder` marker), or `object` (the file) |
 | Permission | `read`, `write`, or `admin`. `admin` includes `write`. `write` includes `read` |
 | Effect | `allow` or `deny` |
 
-`subject_id` is the identity user id or the company id, as a string. `expires_at` is optional. Deleting the file, the folder marker, or the bucket deletes its grants. Renaming a folder updates the marker path. The foreign key stays, so later reads show the new path.
+`subject_id` is the identity user id or the company id, as a string. Group membership is not applied. A group row that is already stored cannot allow or deny anyone. `expires_at` is optional. Deleting the file, the folder marker, or the bucket deletes its grants. Renaming a folder updates the marker path. The foreign key stays, so later reads show the new path.
 
 ## Private by default
 

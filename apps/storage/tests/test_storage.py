@@ -967,6 +967,84 @@ class StorageAPITests(TestCase):
             StorageObject.objects.filter(name__startswith='private/').exists()
         )
 
+    def test_prefix_rename_checks_write_on_every_object(self):
+        """A member cannot rename a prefix that holds another member's private file."""
+        from apps.storage.models import StorageAccessGrant
+
+        uploaded = self.client.post(
+            f'/storage/v1/object/{COMPANY_BUCKET_NAME}/notes/secret.pdf',
+            data=b'secret',
+            content_type='application/pdf',
+            **self.auth,
+        )
+        self.assertEqual(uploaded.status_code, 200)
+        self.assertFalse(
+            StorageAccessGrant.objects.filter(
+                resource_type='folder',
+                object__name__startswith='notes/',
+            ).exists()
+        )
+
+        member_b = {'HTTP_AUTHORIZATION': f'Bearer {make_token(user_id=2)}'}
+        denied = self.client.post(
+            f'/storage/v1/object/prefix/{COMPANY_BUCKET_NAME}',
+            {'from': 'notes', 'to': 'moved/notes'},
+            format='json',
+            **member_b,
+        )
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(denied.json().get('error'), 'path_access_denied')
+        self.assertTrue(StorageObject.objects.filter(name='notes/secret.pdf').exists())
+        self.assertFalse(StorageObject.objects.filter(name='moved/notes/secret.pdf').exists())
+
+        still_there = self.client.delete(
+            f'/storage/v1/object/prefix/{COMPANY_BUCKET_NAME}',
+            {'prefix': 'notes'},
+            format='json',
+            **member_b,
+        )
+        self.assertEqual(still_there.status_code, 403)
+        self.assertEqual(still_there.json().get('error'), 'path_access_denied')
+        self.assertTrue(StorageObject.objects.filter(name='notes/secret.pdf').exists())
+
+        renamed = self.client.post(
+            f'/storage/v1/object/prefix/{COMPANY_BUCKET_NAME}',
+            {'from': 'notes', 'to': 'moved/notes'},
+            format='json',
+            **self.auth,
+        )
+        self.assertEqual(renamed.status_code, 200)
+        self.assertFalse(StorageObject.objects.filter(name='notes/secret.pdf').exists())
+        self.assertTrue(StorageObject.objects.filter(name='moved/notes/secret.pdf').exists())
+
+    def test_group_subject_grant_is_rejected(self):
+        uploaded = self.client.post(
+            f'/storage/v1/object/{COMPANY_BUCKET_NAME}/notes/secret.pdf',
+            data=b'secret',
+            content_type='application/pdf',
+            **self.auth,
+        )
+        self.assertEqual(uploaded.status_code, 200)
+        from apps.storage.models import StorageAccessGrant
+
+        response = self.client.post(
+            '/storage/v1/access/grant',
+            {
+                'bucket': COMPANY_BUCKET_NAME,
+                'subject_type': 'group',
+                'subject_id': '42',
+                'resource_type': 'object',
+                'resource_id': 'notes/secret.pdf',
+                'permission': 'read',
+                'effect': 'deny',
+            },
+            format='json',
+            **self.auth,
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json().get('error'), 'group_grants_unsupported')
+        self.assertFalse(StorageAccessGrant.objects.filter(subject_type='group').exists())
+
     def test_bucket_empty_enforces_path_acl(self):
         """Empty bucket must fail closed when any object is not writable."""
         self.client.post(

@@ -119,6 +119,14 @@ def create_grant(*, principal, data: dict) -> StorageAccessGrant:
 
     if subject_type not in valid_subjects:
         raise StorageError('Invalid subject_type', status=400, code='invalid_subject_type')
+    # Group rows never match a caller until identity-service sends membership claims.
+    # Reject them so a group DENY is not mistaken for a restriction.
+    if subject_type == StorageAccessGrant.SubjectType.GROUP:
+        raise StorageError(
+            'Group grants are not supported.',
+            status=400,
+            code='group_grants_unsupported',
+        )
     if not subject_id:
         raise StorageError('subject_id is required', status=400, code='invalid_subject_id')
     if resource_type not in valid_resources:

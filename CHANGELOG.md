@@ -18,6 +18,15 @@ Notable changes to this project. Format: [Keep a Changelog](http://keepachangelo
 See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog-emoji/master/CHANGELOG.md
 -->
 
+## [Unreleased]
+
+### 🔒 Security
+
+- Renaming a folder checks write access on every object under the prefix. A denial returns 403 `path_access_denied` and leaves the names unchanged.
+- `POST /storage/v1/access/grant` with `subject_type` `group` returns 400 `group_grants_unsupported`. Group membership is not applied.
+- The production image still starts as root only to `chown` the data directory, then runs gunicorn and Celery as `appuser`. `USER` stays unset so existing Coolify volumes keep working. Trivy `DS-0002` remains a known exception.
+- GitHub Actions are pinned to commit SHAs. The gitleaks install checks the release tarball digest.
+
 ## [0.11.3] - 2026-12-02
 
 ### 🛠 Improvements
