@@ -136,17 +136,6 @@ class DockerEntrypointTests(SimpleTestCase):
         token = f' {subcommand} '
         return [line for line in self.started('celery') if token in f' {line} ']
 
-    def assert_dropped_privileges(self, command):
-        matches = [
-            line
-            for line in self.calls()
-            if line.startswith('setpriv ')
-            and '--reuid=appuser' in line
-            and '--regid=appuser' in line
-            and command in line
-        ]
-        self.assertTrue(matches, self.calls())
-
     def assert_access_log_omits_query_and_referer(self):
         gunicorn = self.started('gunicorn')[0]
         self.assertIn('%(U)s', gunicorn)
@@ -204,30 +193,62 @@ class DockerEntrypointTests(SimpleTestCase):
         self.assertIn('config.wsgi:application', self.started('gunicorn')[0])
         self.assertIn('--timeout 120', self.started('gunicorn')[0])
         self.assertIn('--workers 2', self.started('gunicorn')[0])
-        self.assert_dropped_privileges('gunicorn')
-        self.assert_dropped_privileges('celery')
         self.assert_access_log_omits_query_and_referer()
-        self.assert_commands_run_as_appuser()
 
-    def assert_commands_run_as_appuser(self):
-        """gunicorn, the Celery worker, and Celery beat are prefixed with setpriv --reuid=appuser."""
+    def test_web_and_worker_commands_run_as_appuser(self):
+        """Root chowns, then execs this script through setpriv. PID 1 is not root."""
+        dockerfile = (Path(settings.BASE_DIR) / 'Dockerfile').read_text()
+        final = dockerfile.rsplit('\nFROM ', 1)[-1]
+        self.assertNotIn('\nUSER ', '\n' + final)
+        self.assertIn('DS-0002', final)
+        self.assertIn('ENTRYPOINT ["/app/tools/docker-entrypoint.sh"]', final)
+        self.assertIn(
+            'CMD ["/usr/local/bin/python3", "-I", "/usr/local/libexec/shellui-healthcheck.py"]',
+            final,
+        )
+        self.assertNotIn('CMD ["python"', final)
+        self.assertNotIn('"/app/tools/healthcheck.py"', final)
+        root_install = 'chown root:root /usr/local/libexec /usr/local/libexec/shellui-healthcheck.py'
+        self.assertLess(final.index('chown -R appuser:appuser /app'), final.index(root_install))
+        self.assertIn('chmod 0755 /usr/local/libexec /usr/local/libexec/shellui-healthcheck.py', final)
 
-        def prefixed(*needles):
-            return [
-                line
-                for line in self.calls()
-                if line.startswith('setpriv --reuid=appuser ')
-                and all(needle in line for needle in needles)
-            ]
-
-        self.assertTrue(prefixed(' gunicorn '), self.calls())
-        self.assertTrue(prefixed(' celery ', ' worker '), self.calls())
-        self.assertTrue(prefixed(' celery ', ' beat '), self.calls())
-
-    def test_gunicorn_worker_and_beat_are_prefixed_with_setpriv_appuser(self):
-        result = self.run_entrypoint(REDIS_URL='redis://redis:6379/0', STUB_GUNICORN_EXIT='0')
+        id_calls = self.tmp / 'id-calls'
+        (self.tmp / 'bin' / 'id').write_text(
+            textwrap.dedent(
+                f'''\
+                #!/usr/bin/env bash
+                count_file={str(id_calls)!r}
+                n=0
+                if [ -f "$count_file" ]; then
+                  n=$(cat "$count_file")
+                fi
+                n=$((n + 1))
+                printf '%s' "$n" > "$count_file"
+                if [ "$n" -eq 1 ]; then
+                  echo 0
+                else
+                  echo 1000
+                fi
+                '''
+            )
+        )
+        (self.tmp / 'bin' / 'id').chmod(0o755)
+        result = self.run_entrypoint(
+            REDIS_URL='redis://redis:6379/0',
+            STUB_GUNICORN_EXIT='0',
+        )
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assert_commands_run_as_appuser()
+        setpriv_lines = [line for line in self.calls() if line.startswith('setpriv ')]
+        self.assertEqual(len(setpriv_lines), 1, self.calls())
+        line = setpriv_lines[0]
+        self.assertIn('--no-new-privs', line)
+        self.assertIn('--reuid=appuser', line)
+        self.assertIn('--regid=appuser', line)
+        self.assertIn(str(ENTRYPOINT), line)
+        self.assertTrue(self.started('gunicorn'))
+        self.assertTrue(self.celery_started('worker'))
+        self.assertTrue(self.celery_started('beat'))
+        self.assertTrue(any(line.startswith('chown ') for line in self.calls()))
 
 
     def test_web_stop_kills_a_child_that_ignores_sigterm(self):
@@ -412,7 +433,6 @@ class DockerEntrypointTests(SimpleTestCase):
         self.assertTrue(self.celery_started('beat'))
         self.assertFalse(self.started('gunicorn'))
         self.assertFalse(self.started('python'), 'worker mode leaves migrations to the web container')
-        self.assert_dropped_privileges('celery')
         self.assertIn('a process exited', result.stderr)
         self.assertTrue((self.tmp / 'worker-mode').is_file())
 
@@ -440,4 +460,3 @@ class DockerEntrypointTests(SimpleTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.started('python'), ['python manage.py purge_expired_data --dry-run'])
         self.assertFalse(self.started('gunicorn'))
-        self.assert_dropped_privileges('python')

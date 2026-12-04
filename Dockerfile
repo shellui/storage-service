@@ -72,14 +72,19 @@ RUN DEBUG=true \
     IDENTITY_JWKS_URL=http://localhost:8000/.well-known/jwks.json \
     uv run python manage.py collectstatic --noinput --skip-checks
 
-# The entrypoint starts as root only so it can chown the data directory, then
-# setpriv drops to appuser before gunicorn, the Celery worker, and Celery beat.
-# USER is omitted on purpose: a blanket USER appuser breaks existing Coolify
-# volumes that are still root-owned. Trivy DS-0002 stays a known exception
-# until that volume can be owned without a root helper.
+# Root only to chown /app/data, then the entrypoint execs itself through
+# setpriv --no-new-privs. PID 1 is appuser and cannot gain new privileges.
+# No USER instruction: a blanket USER appuser skips that chown
+# and breaks existing Coolify volumes that are still root-owned.
+# Trivy DS-0002 stays open because the image user is unset.
+# The healthcheck script is root-owned. It passes as root and as a non-root uid.
 RUN useradd --create-home --shell /bin/bash appuser \
     && chown -R appuser:appuser /app \
-    && chmod +x /app/tools/docker-entrypoint.sh
+    && chmod +x /app/tools/docker-entrypoint.sh \
+    && mkdir -p /usr/local/libexec \
+    && cp /app/tools/healthcheck.py /usr/local/libexec/shellui-healthcheck.py \
+    && chown root:root /usr/local/libexec /usr/local/libexec/shellui-healthcheck.py \
+    && chmod 0755 /usr/local/libexec /usr/local/libexec/shellui-healthcheck.py
 
 ENV PATH="/app/.venv/bin:$PATH"
 
@@ -88,7 +93,9 @@ VOLUME ["/app/data"]
 EXPOSE 8000
 
 # Liveness only (no DB or Redis). Passes in worker mode. See tools/healthcheck.py.
+# Absolute interpreter plus -I: PATH must not select /app/.venv/bin/python, which
+# appuser can replace, and the check ignores PYTHONPATH and the user site.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=5s --retries=3 \
-  CMD ["python", "/app/tools/healthcheck.py"]
+  CMD ["/usr/local/bin/python3", "-I", "/usr/local/libexec/shellui-healthcheck.py"]
 
 ENTRYPOINT ["/app/tools/docker-entrypoint.sh"]

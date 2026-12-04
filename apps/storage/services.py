@@ -501,7 +501,107 @@ def _open_capped_upload(
     return etag, size, fileobj, None
 
 
-@transaction.atomic
+def _assert_path_not_inside_file(bucket: Bucket, object_name: str) -> None:
+    """Reject a path that uses an existing file as a directory prefix."""
+    parts = object_name.split('/')
+    if len(parts) < 2:
+        return
+    ancestors = ['/'.join(parts[:i]) for i in range(1, len(parts))]
+    if StorageObject.objects.filter(bucket=bucket, name__in=ancestors).exists():
+        raise StorageError(
+            'A file already exists at a parent of this path.',
+            status=409,
+            code='invalid_destination',
+        )
+
+
+def _assert_path_not_shadowing_folder(bucket: Bucket, object_name: str) -> None:
+    if StorageObject.objects.filter(bucket=bucket, name__startswith=object_name + '/').exists():
+        raise StorageError(
+            'A folder already exists at this path.',
+            status=409,
+            code='invalid_destination',
+        )
+
+
+def _anchor_snapshot(bucket: Bucket, object_name: str):
+    """Id and name of the folder a new upload should follow if that folder is renamed.
+
+    A folder marker is enough. Without one, every object under the parent is a witness:
+    a folder rename moves all of them by the same prefix.
+    """
+    if '/' not in object_name:
+        return None
+    parent = object_name.rsplit('/', 1)[0]
+    marker_name = folder_placeholder_path(parent)
+    marker = StorageObject.objects.filter(bucket=bucket, name=marker_name).only('id', 'name').first()
+    if marker is not None:
+        return ('marker', parent, [(marker.id, marker.name)])
+    rows = list(objects_under_prefix(bucket, parent).values_list('id', 'name'))
+    if not rows:
+        return None
+    return ('all', parent, rows)
+
+
+def _retarget_upload_path(bucket: Bucket, object_name: str, anchor) -> str:
+    """Return ``object_name`` under the folder's path now, when that folder was renamed."""
+    if not anchor:
+        return object_name
+    kind, parent, rows = anchor
+    suffix = object_name[len(parent) :]
+    new_parents: list[str] = []
+    for object_id, old_name in rows:
+        row = StorageObject.objects.filter(pk=object_id, bucket=bucket).only('name').first()
+        if row is None or row.name == old_name:
+            return object_name
+        if kind == 'marker':
+            if not (
+                row.name == FOLDER_PLACEHOLDER_NAME
+                or row.name.endswith(f'/{FOLDER_PLACEHOLDER_NAME}')
+            ):
+                return object_name
+            new_parent = folder_path_from_placeholder(row.name)
+        else:
+            rest = old_name[len(parent) :]
+            if rest:
+                if not row.name.endswith(rest):
+                    return object_name
+                new_parent = row.name[: -len(rest)].rstrip('/')
+            else:
+                new_parent = row.name
+        new_parents.append(new_parent)
+    if len(set(new_parents)) != 1:
+        return object_name
+    new_parent = new_parents[0]
+    if not new_parent:
+        return suffix.lstrip('/')
+    return f'{new_parent}{suffix}'
+
+
+def _snapshot_upload(bucket: Bucket, object_name: str):
+    """Lock the company, then return ``(existing_id, anchor)`` for this path."""
+    lock_company_buckets(bucket.company_id)
+    existing = StorageObject.objects.filter(bucket=bucket, name=object_name).only('id').first()
+    if existing is not None:
+        return existing.id, None
+    return None, _anchor_snapshot(bucket, object_name)
+
+
+def _abandon_new_object(object_id, key: str | None) -> None:
+    """Drop a row created for an upload whose blob never landed. Grants cascade."""
+    try:
+        with transaction.atomic():
+            row = StorageObject.objects.select_for_update().filter(pk=object_id).first()
+            if row is not None:
+                company_id = row.company_id
+                owner_id = row.owner_id
+                size = row.size
+                row.delete()
+                apply_usage_delta(company_id=company_id, user_id=owner_id, delta=-size)
+    finally:
+        _delete_blob_quietly(key)
+
+
 def upload_object(
     *,
     bucket: Bucket,
@@ -524,11 +624,14 @@ def upload_object(
             code='invalid_mime_type',
         )
 
-    existing = StorageObject.objects.select_for_update().filter(bucket=bucket, name=object_name).first()
-    if existing and not upsert:
+    _assert_path_not_inside_file(bucket, object_name)
+    _assert_path_not_shadowing_folder(bucket, object_name)
+
+    pre = StorageObject.objects.filter(bucket=bucket, name=object_name).only('id').first()
+    if pre is not None and not upsert:
         raise StorageError('The resource already exists', status=400, code='resource_already_exists')
 
-    if not existing and owner_id is not None and int(owner_id) <= 0:
+    if pre is None and owner_id is not None and int(owner_id) <= 0:
         from .access import default_private_would_apply, raise_ownerless_private
 
         # An agent with no creating user cannot own a private file. Refuse before reading the body.
@@ -537,113 +640,242 @@ def upload_object(
         ):
             raise_ownerless_private()
 
+    # Remember the object id, or the folder it sits in, before the body is read.
+    # A rename can then move that row. The bytes attach to the id, not the old path.
+    with transaction.atomic():
+        target_id, anchor = _snapshot_upload(bucket, object_name)
+
     max_bytes = upload_limit_bytes(bucket)
     etag, size, source, close_source = _open_capped_upload(
         fileobj,
         max_bytes,
         request=request,
     )
-
-    replacing = existing.size if existing else 0
-    try:
-        assert_can_store(
-            company_id=bucket.company_id,
-            user_id=owner_id,
-            additional_bytes=size,
-            replacing_bytes=replacing,
-        )
-    except QuotaExceeded as exc:
-        if close_source is not None:
-            close_source()
-        raise StorageError(str(exc), status=413, code=exc.code) from exc
-
     meta = dict(metadata or {})
     if cache_control:
         meta['cacheControl'] = cache_control
-
     try:
         source_start = int(source.tell())
     except Exception:
         source_start = 0
-    new_id = uuid.uuid4()
-    new_key = build_storage_key(
-        company_id=bucket.company_id,
-        bucket_name=bucket.name,
-        object_name=object_name,
-        object_id=new_id,
-    )
+
+    saved_key: str | None = None
+    new_row_id = None
     try:
+        with transaction.atomic():
+            lock_company_buckets(bucket.company_id)
+            replace_id = None
+            if target_id is not None:
+                row = (
+                    StorageObject.objects.select_for_update()
+                    .filter(pk=target_id, bucket=bucket)
+                    .first()
+                )
+                if row is not None:
+                    if not upsert:
+                        raise StorageError(
+                            'The resource already exists',
+                            status=400,
+                            code='resource_already_exists',
+                        )
+                    try:
+                        assert_can_store(
+                            company_id=bucket.company_id,
+                            user_id=owner_id,
+                            additional_bytes=size,
+                            replacing_bytes=row.size,
+                        )
+                    except QuotaExceeded as exc:
+                        raise StorageError(str(exc), status=413, code=exc.code) from exc
+                    replace_id = row.id
+            if replace_id is None:
+                final_name = _retarget_upload_path(bucket, object_name, anchor)
+                _assert_path_not_inside_file(bucket, final_name)
+                _assert_path_not_shadowing_folder(bucket, final_name)
+                existing = (
+                    StorageObject.objects.select_for_update()
+                    .filter(bucket=bucket, name=final_name)
+                    .first()
+                )
+                if existing is not None:
+                    if not upsert:
+                        raise StorageError(
+                            'The resource already exists',
+                            status=400,
+                            code='resource_already_exists',
+                        )
+                    try:
+                        assert_can_store(
+                            company_id=bucket.company_id,
+                            user_id=owner_id,
+                            additional_bytes=size,
+                            replacing_bytes=existing.size,
+                        )
+                    except QuotaExceeded as exc:
+                        raise StorageError(str(exc), status=413, code=exc.code) from exc
+                    replace_id = existing.id
+                else:
+                    if owner_id is not None and int(owner_id) <= 0:
+                        from .access import default_private_would_apply, raise_ownerless_private
+
+                        if default_private_would_apply(
+                            company_id=bucket.company_id,
+                            bucket_name=bucket.name,
+                            name=final_name,
+                        ):
+                            raise_ownerless_private()
+                    try:
+                        assert_can_store(
+                            company_id=bucket.company_id,
+                            user_id=owner_id,
+                            additional_bytes=size,
+                            replacing_bytes=0,
+                        )
+                    except QuotaExceeded as exc:
+                        raise StorageError(str(exc), status=413, code=exc.code) from exc
+                    created_id = uuid.uuid4()
+                    created_key = build_storage_key(
+                        company_id=bucket.company_id,
+                        bucket_name=bucket.name,
+                        object_name=final_name,
+                        object_id=created_id,
+                    )
+                    created = StorageObject.objects.create(
+                        id=created_id,
+                        bucket=bucket,
+                        name=final_name,
+                        company_id=bucket.company_id,
+                        owner_id=owner_id,
+                        size=size,
+                        etag=etag,
+                        mime_type=mime,
+                        metadata=meta,
+                        storage_key=created_key,
+                    )
+                    apply_usage_delta(company_id=bucket.company_id, user_id=owner_id, delta=size)
+                    from .access import apply_default_private_on_create
+
+                    apply_default_private_on_create(instance=created, user_id=owner_id)
+                    new_row_id = created.id
+                    saved_key = created_key
+
+        if new_row_id is not None:
+            try:
+                written, written_etag, written_size = _save_stream(saved_key, source, start=source_start)
+            except BaseException:
+                _abandon_new_object(new_row_id, saved_key)
+                new_row_id = None
+                saved_key = None
+                raise
+            if written != saved_key:
+                StorageObject.objects.filter(pk=new_row_id).update(storage_key=written)
+                if written:
+                    _delete_blob_quietly(saved_key)
+                saved_key = written
+            if written_size is not None and (written_size != size or written_etag != etag):
+                _abandon_new_object(new_row_id, saved_key)
+                new_row_id = None
+                saved_key = None
+                raise StorageError(
+                    'The upload changed while it was being stored. Try again.',
+                    status=409,
+                    code='upload_changed',
+                )
+            obj = StorageObject.objects.get(pk=new_row_id)
+            storage_object_uploaded.send(
+                sender=StorageObject,
+                instance=obj,
+                created=True,
+                request=request,
+            )
+            new_row_id = None
+            saved_key = None
+            return obj
+
+        new_key = build_storage_key(
+            company_id=bucket.company_id,
+            bucket_name=bucket.name,
+            object_name=object_name,
+            object_id=uuid.uuid4(),
+        )
         saved_key, saved_etag, saved_size = _save_stream(new_key, source, start=source_start)
-    finally:
-        if close_source is not None:
-            close_source()
-    # From here a failure must remove the blob just written. The old blob stays until
-    # the row points at the new one and the transaction has committed.
-    try:
         if saved_size is not None and (saved_size != size or saved_etag != etag):
+            _delete_blob_quietly(saved_key)
+            saved_key = None
             raise StorageError(
                 'The upload changed while it was being stored. Try again.',
                 status=409,
                 code='upload_changed',
             )
-        if existing:
-            old_key = existing.storage_key
-            delta = size - replacing
-            existing.size = size
-            existing.etag = etag
-            existing.mime_type = mime
-            existing.metadata = meta
-            existing.storage_key = saved_key
-            existing.version += 1
-            existing.updated_at = timezone.now()
-            if owner_id is not None and owner_id > 0:
-                existing.owner_id = owner_id
-            existing.save()
-            apply_usage_delta(company_id=bucket.company_id, user_id=owner_id, delta=delta)
-            if old_key and old_key != saved_key:
-                transaction.on_commit(lambda: _delete_blob_quietly(old_key))
-            storage_object_uploaded.send(
-                sender=StorageObject,
-                instance=existing,
-                created=False,
-                request=request,
-            )
-            return existing
-
-        obj = StorageObject.objects.create(
-            id=new_id,
-            bucket=bucket,
-            name=object_name,
-            company_id=bucket.company_id,
-            owner_id=owner_id,
-            size=size,
-            etag=etag,
-            mime_type=mime,
-            metadata=meta,
-            storage_key=saved_key,
-        )
-        apply_usage_delta(company_id=bucket.company_id, user_id=owner_id, delta=size)
-        from .access import apply_default_private_on_create
-
-        apply_default_private_on_create(
-            instance=obj,
-            user_id=owner_id,
-        )
-        storage_object_uploaded.send(
-            sender=StorageObject,
-            instance=obj,
-            created=True,
-            request=request,
-        )
-        return obj
-    except BaseException:
-        _delete_blob_quietly(saved_key)
-        raise
+        try:
+            with transaction.atomic():
+                lock_company_buckets(bucket.company_id)
+                row = (
+                    StorageObject.objects.select_for_update()
+                    .filter(pk=replace_id, bucket=bucket)
+                    .first()
+                )
+                if row is None:
+                    raise StorageError('Object not found', status=404, code='object_not_found')
+                try:
+                    assert_can_store(
+                        company_id=bucket.company_id,
+                        user_id=owner_id,
+                        additional_bytes=size,
+                        replacing_bytes=row.size,
+                    )
+                except QuotaExceeded as exc:
+                    raise StorageError(str(exc), status=413, code=exc.code) from exc
+                old_key = row.storage_key
+                delta = size - row.size
+                row.size = size
+                row.etag = etag
+                row.mime_type = mime
+                row.metadata = meta
+                row.storage_key = saved_key
+                row.version += 1
+                row.updated_at = timezone.now()
+                if owner_id is not None and owner_id > 0:
+                    row.owner_id = owner_id
+                row.save(
+                    update_fields=[
+                        'size',
+                        'etag',
+                        'mime_type',
+                        'metadata',
+                        'storage_key',
+                        'version',
+                        'updated_at',
+                        'owner_id',
+                    ]
+                )
+                apply_usage_delta(company_id=bucket.company_id, user_id=owner_id, delta=delta)
+                if old_key and old_key != saved_key:
+                    key_to_drop = old_key
+                    transaction.on_commit(lambda key=key_to_drop: _delete_blob_quietly(key))
+                storage_object_uploaded.send(
+                    sender=StorageObject,
+                    instance=row,
+                    created=False,
+                    request=request,
+                )
+            saved_key = None
+            return row
+        except BaseException:
+            _delete_blob_quietly(saved_key)
+            saved_key = None
+            raise
+    finally:
+        if close_source is not None:
+            close_source()
+        if new_row_id is not None:
+            _abandon_new_object(new_row_id, saved_key)
 
 
 def ensure_folder_marker(bucket: Bucket, folder_path: str, *, owner_id: int | None) -> StorageObject:
     """Return the folder placeholder object, creating it if needed (no auto grants)."""
     name = folder_placeholder_path(folder_path)
+    _assert_path_not_inside_file(bucket, name)
     existing = StorageObject.objects.filter(bucket=bucket, name=name).first()
     if existing:
         return existing
@@ -872,13 +1104,13 @@ def lock_company_buckets(company_id: int) -> None:
     """Serialize visibility-changing writes in one company for the rest of this transaction.
 
     Moves, copies and renames take this first, so two of them cannot interleave. The agent
-    gate holds the same lock while it compares who can read before and after.
+    gate holds the same lock while it compares who can read before and after. An upload takes
+    it only around the path commit, not while the body is stored, then attaches the bytes to
+    the object id so a rename in between cannot leave a row on the old path.
 
-    Other writes do not take it, on purpose. A person editing grants is the access decision
-    itself, not something the gate judges. An upload adds one object: a file takes the grants
-    already in place, and a folder marker copies its parent folder's grants or is made private
-    to its creator. Deleting a folder marker always asks an agent for approval, and a person
-    deleting one decides that themselves.
+    A person editing grants does not take it. That edit is the access decision itself.
+    Deleting a folder marker always asks an agent for approval, and a person deleting one
+    decides that themselves.
     """
     list(Bucket.objects.select_for_update().filter(company_id=company_id).order_by('pk').values_list('pk', flat=True))
 
@@ -901,6 +1133,7 @@ def rename_folder(
     dst = safe_object_path(dest_path).strip('/')
     if not src or not dst:
         raise StorageError('from and to folder paths are required', status=400, code='invalid_prefix')
+    _assert_path_not_inside_file(bucket, dst)
     if src == dst:
         return {'from': src, 'to': dst, 'moved': 0, 'grants_updated': 0}
     if dst.startswith(src + '/'):
@@ -981,6 +1214,8 @@ def move_object(
 ) -> StorageObject:
     source_name = safe_object_path(source_path)
     dest_name = safe_object_path(dest_path)
+    _assert_path_not_inside_file(dest_bucket, dest_name)
+    _assert_path_not_shadowing_folder(dest_bucket, dest_name)
     lock_company_buckets(bucket.company_id)
     obj = StorageObject.objects.select_for_update().filter(bucket=bucket, name=source_name).first()
     if not obj:
@@ -1020,6 +1255,8 @@ def copy_object(
 ) -> StorageObject:
     source_name = safe_object_path(source_path)
     dest_name = safe_object_path(dest_path)
+    _assert_path_not_inside_file(dest_bucket, dest_name)
+    _assert_path_not_shadowing_folder(dest_bucket, dest_name)
     lock_company_buckets(bucket.company_id)
     src = StorageObject.objects.filter(bucket=bucket, name=source_name).first()
     if not src:
