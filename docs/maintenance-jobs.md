@@ -23,7 +23,7 @@ The container starts three processes:
 
 Redis is the message broker. The jobs are the same code as the `purge_expired_data` and `retry_webhooks` management commands, so their output and behavior match a manual run.
 
-The container entrypoint watches all three processes. A `SIGTERM` (for example `docker stop` or a redeploy) is passed to all of them, so in-flight work finishes. If any process exits, the entrypoint stops the others and the container exits, so Docker or Coolify restarts it. Beat is a process of its own, not a child of the worker, so a Beat crash restarts the container. The entrypoint uses `setpriv` so that signal reaches gunicorn and Celery directly.
+The container entrypoint watches all three processes. A `SIGTERM` (for example `docker stop` or a redeploy) is passed to all of them, so in-flight work finishes. If any process exits, the entrypoint stops the others and the container exits, so Docker or Coolify restarts it. Beat is a process of its own, not a child of the worker, so a Beat crash restarts the container. The entrypoint execs itself through `setpriv --no-new-privs`, then runs gunicorn and Celery as `appuser`, so a stop signal reaches them directly.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |

@@ -24,7 +24,8 @@ from apps.storage.access import (
 )
 from apps.storage.grants import create_grant, delete_grant
 from apps.storage.models import CompanyQuota, StorageAccessGrant, StorageObject
-from apps.storage.services import StorageError, upload_object
+from apps.storage.backends import build_storage_key
+from apps.storage.services import StorageError, ensure_folder_marker, move_object, rename_folder, upload_object
 from apps.storage.shares import create_share_link
 from apps.storage.tests.test_storage import make_token
 
@@ -588,3 +589,142 @@ class UploadSafetyTests(TestCase):
         first = upload_object(bucket=self.bucket, path='r.txt', fileobj=io.BytesIO(b'old'), owner_id=7)
         upload_object(bucket=self.bucket, path='r.txt', fileobj=io.BytesIO(b'new'), owner_id=0, upsert=True)
         self.assertEqual(StorageObject.objects.get(pk=first.pk).owner_id, 7)
+
+    def test_new_upload_during_folder_rename_follows_the_folder(self):
+        upload_object(bucket=self.bucket, path='docs/old.txt', fileobj=io.BytesIO(b'old'), owner_id=1)
+        before = self._blobs()
+        principal = StoragePrincipal(user_id=1, company_id=COMPANY, is_company_owner=True)
+        from apps.storage import services as storage_services
+
+        real = storage_services._open_capped_upload
+
+        def during_read(fileobj, max_bytes, request=None):
+            rename_folder(
+                bucket=self.bucket,
+                source_path='docs',
+                dest_path='archive',
+                principal=principal,
+            )
+            return real(fileobj, max_bytes, request=request)
+
+        with patch('apps.storage.services._open_capped_upload', side_effect=during_read):
+            created = upload_object(
+                bucket=self.bucket,
+                path='docs/new.txt',
+                fileobj=io.BytesIO(b'new'),
+                owner_id=1,
+            )
+        self.assertEqual(created.name, 'archive/new.txt')
+        self.assertFalse(StorageObject.objects.filter(name='docs/new.txt').exists())
+        self.assertFalse(StorageObject.objects.filter(name='docs/old.txt').exists())
+        self.assertTrue(StorageObject.objects.filter(name='archive/old.txt').exists())
+        with default_storage.open(created.storage_key, 'rb') as handle:
+            self.assertEqual(handle.read(), b'new')
+        self.assertEqual(self._blobs() - before, {created.storage_key})
+
+    def test_replace_during_move_stays_on_the_same_object(self):
+        first = upload_object(bucket=self.bucket, path='docs/a.txt', fileobj=io.BytesIO(b'old'), owner_id=1)
+        before = self._blobs()
+        from apps.storage import services as storage_services
+
+        real = storage_services._save_stream
+
+        def during_save(key, fileobj, start=0):
+            move_object(
+                bucket=self.bucket,
+                source_path='docs/a.txt',
+                dest_bucket=self.bucket,
+                dest_path='other/a.txt',
+            )
+            return real(key, fileobj, start=start)
+
+        with (
+            patch('apps.storage.services._save_stream', side_effect=during_save),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            second = upload_object(
+                bucket=self.bucket,
+                path='docs/a.txt',
+                fileobj=io.BytesIO(b'new'),
+                owner_id=1,
+                upsert=True,
+            )
+        self.assertEqual(second.id, first.id)
+        self.assertEqual(second.name, 'other/a.txt')
+        self.assertFalse(StorageObject.objects.filter(name='docs/a.txt').exists())
+        with default_storage.open(second.storage_key, 'rb') as handle:
+            self.assertEqual(handle.read(), b'new')
+        self.assertNotEqual(second.storage_key, first.storage_key)
+        self.assertEqual(self._blobs(), (before - {first.storage_key}) | {second.storage_key})
+
+    def test_a_path_under_a_file_is_refused_and_leaves_nothing(self):
+        upload_object(bucket=self.bucket, path='plan.txt', fileobj=io.BytesIO(b'plan'), owner_id=1)
+        before = self._blobs()
+        with self.assertRaises(StorageError) as caught:
+            upload_object(
+                bucket=self.bucket,
+                path='plan.txt/secret',
+                fileobj=io.BytesIO(b'no'),
+                owner_id=1,
+            )
+        self.assertEqual(caught.exception.status, 409)
+        self.assertEqual(caught.exception.code, 'invalid_destination')
+        self.assertFalse(StorageObject.objects.filter(name='plan.txt/secret').exists())
+        self.assertEqual(self._blobs(), before)
+
+    def test_storage_key_cannot_leave_the_prefix(self):
+        key = build_storage_key(
+            company_id=COMPANY,
+            bucket_name='company',
+            object_name='docs/a.txt',
+            object_id=uuid.uuid4(),
+        )
+        self.assertTrue(key.startswith('shellui/'))
+        self.assertNotIn('..', key.split('/'))
+        with override_settings(STORAGE_KEY_PREFIX='../outside'):
+            with self.assertRaises(ValueError):
+                build_storage_key(
+                    company_id=COMPANY,
+                    bucket_name='company',
+                    object_name='a.txt',
+                    object_id=uuid.uuid4(),
+                )
+
+    def test_a_file_grant_does_not_open_a_path_under_the_file(self):
+        plan = upload_object(bucket=self.bucket, path='plan.txt', fileobj=io.BytesIO(b'plan'), owner_id=1)
+        marker = ensure_folder_marker(self.bucket, 'docs', owner_id=1)
+        StorageAccessGrant.objects.create(
+            company_id=COMPANY,
+            bucket=self.bucket,
+            subject_type=StorageAccessGrant.SubjectType.COMPANY,
+            subject_id=str(COMPANY),
+            resource_type=StorageAccessGrant.ResourceType.BUCKET,
+            permission=StorageAccessGrant.Permission.WRITE,
+            effect=StorageAccessGrant.Effect.DENY,
+            created_by_id=1,
+        )
+        StorageAccessGrant.objects.create(
+            company_id=COMPANY,
+            bucket=self.bucket,
+            object=plan,
+            subject_type=StorageAccessGrant.SubjectType.USER,
+            subject_id='2',
+            resource_type=StorageAccessGrant.ResourceType.FOLDER,
+            permission=StorageAccessGrant.Permission.WRITE,
+            effect=StorageAccessGrant.Effect.ALLOW,
+            created_by_id=1,
+        )
+        StorageAccessGrant.objects.create(
+            company_id=COMPANY,
+            bucket=self.bucket,
+            object=marker,
+            subject_type=StorageAccessGrant.SubjectType.USER,
+            subject_id='2',
+            resource_type=StorageAccessGrant.ResourceType.FOLDER,
+            permission=StorageAccessGrant.Permission.WRITE,
+            effect=StorageAccessGrant.Effect.ALLOW,
+            created_by_id=1,
+        )
+        user2 = StoragePrincipal(user_id=2, company_id=COMPANY)
+        self.assertFalse(can_access_path(user2, self.bucket, 'plan.txt/secret', write=True))
+        self.assertTrue(can_access_path(user2, self.bucket, 'docs/a.txt', write=True))

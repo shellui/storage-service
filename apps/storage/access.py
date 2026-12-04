@@ -232,14 +232,22 @@ def _resource_matches_grant(
     if grant.resource_type == StorageAccessGrant.ResourceType.FOLDER:
         if path is None or grant.object_id is None:
             return False
-        return _folder_matches(folder_path_from_placeholder(grant.object.name), path)
+        name = grant.object.name or ''
+        # Only a folder marker is a prefix. A file grant must not open paths under the file.
+        if name == FOLDER_PLACEHOLDER_NAME or name.endswith(f'/{FOLDER_PLACEHOLDER_NAME}'):
+            return _folder_matches(folder_path_from_placeholder(name), path)
+        return _normalize_path(name) == path
 
     if grant.resource_type == StorageAccessGrant.ResourceType.OBJECT:
         if grant.object_id is None:
             return False
+        granted = _normalize_path(grant.object.name)
+        # The file itself, not a child path that uses the file name as a prefix.
+        if path and path != granted and path.startswith(granted + '/'):
+            return False
         if object_id and str(grant.object_id) == str(object_id):
             return True
-        return bool(path) and _normalize_path(grant.object.name) == path
+        return bool(path) and granted == path
 
     return False
 

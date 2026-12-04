@@ -185,6 +185,24 @@ class StorageAPITests(TestCase):
         self.assertFalse(str(blob).startswith(str(dev_media)))
         self.assertTrue(str(blob).startswith(str(Path(django_settings.MEDIA_ROOT).resolve())))
 
+    def test_upload_under_a_file_is_refused(self):
+        created = self.client.post(
+            f'/storage/v1/object/{COMPANY_BUCKET_NAME}/plan.txt',
+            data=b'plan',
+            content_type='text/plain',
+            **self.auth,
+        )
+        self.assertEqual(created.status_code, 200, created.content)
+        nested = self.client.post(
+            f'/storage/v1/object/{COMPANY_BUCKET_NAME}/plan.txt/secret',
+            data=b'no',
+            content_type='text/plain',
+            **self.auth,
+        )
+        self.assertEqual(nested.status_code, 409, nested.content)
+        self.assertEqual(nested.json()['error'], 'invalid_destination')
+        self.assertFalse(StorageObject.objects.filter(name='plan.txt/secret').exists())
+
     def test_list_buckets_provisions_company_only(self):
         response = self.client.get('/storage/v1/bucket', **self.auth)
         self.assertEqual(response.status_code, 200)

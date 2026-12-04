@@ -84,7 +84,7 @@ Webhook envelopes, the event log, and the email body omit tokens, sign-in links,
 
 ## Container user
 
-The image entrypoint starts as root so it can `chown` the data directory, then uses `setpriv` to run gunicorn, the Celery worker, and Celery beat as `appuser`. `USER` is omitted on purpose. A blanket `USER appuser` can fail on existing Coolify volumes that are still owned by root. Trivy `DS-0002` (the image user is root) is a known exception until that volume can be owned without a root helper.
+The published image has no `USER` instruction. The entrypoint stays root only long enough to `chown` `/app/data`, then `exec`s itself through `setpriv --no-new-privs` so PID 1 is `appuser` and cannot gain new privileges. Gunicorn and Celery run as that user. A `USER appuser` line would skip the `chown` and break Coolify volumes that are still root-owned. Trivy `DS-0002` stays open because the image user is unset. Docker runs `/usr/local/bin/python3 -I /usr/local/libexec/shellui-healthcheck.py`. Both paths are outside `/app` and owned by root, so `appuser` cannot replace the interpreter or the script. That check passes as root and as a non-root uid.
 
 ## Webhook targets
 

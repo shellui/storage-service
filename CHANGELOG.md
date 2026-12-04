@@ -18,6 +18,14 @@ Notable changes to this project. Format: [Keep a Changelog](http://keepachangelo
 See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog-emoji/master/CHANGELOG.md
 -->
 
+## [0.11.5] - 2026-12-04
+
+### 🔒 Security
+
+- An upload that finishes while its file or folder is renamed is stored on that object. A new file in a renamed folder is stored under the new path. Nothing is left on the old path.
+- The image entrypoint stays root only long enough to chown `/app/data`, then execs itself through `setpriv --no-new-privs`. PID 1 is `appuser` and cannot gain new privileges. Gunicorn and Celery run as that user. There is no `USER` instruction, so existing Coolify volumes that are still root-owned keep working. Trivy `DS-0002` stays open because the image user is unset. Docker runs `/usr/local/bin/python3 -I /usr/local/libexec/shellui-healthcheck.py`. Both paths are outside `/app` and owned by root, so `appuser` cannot replace the interpreter or the script.
+- A file path is not a folder prefix. A write under an existing file is refused, and a storage key cannot leave the configured prefix.
+
 ## [0.11.4] - 2026-12-04
 
 ### 🔒 Security

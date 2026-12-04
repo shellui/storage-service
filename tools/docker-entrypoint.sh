@@ -16,6 +16,13 @@
 # The scheduler needs REDIS_URL (or CELERY_BROKER_URL). Set SCHEDULER_ENABLED=false to
 # keep it out of the web container. See docs/maintenance-jobs.md.
 #
+# This process stays root only to chown the data directory. It then execs itself
+# through setpriv --no-new-privs, so PID 1 is appuser and cannot gain new
+# privileges. Gunicorn and Celery run as that user.
+# USER is unset so an existing root-owned Coolify volume can still be chowned.
+# The image healthcheck is /usr/local/bin/python3 -I /usr/local/libexec/shellui-healthcheck.py.
+# Both paths are outside /app. It passes as root (no USER) and as a non-root uid.
+#
 # Supervision: gunicorn, the Celery worker, and Celery beat run as children of this
 # script. A SIGTERM or SIGINT is forwarded to all of them. If a child ignores SIGTERM, it is
 # SIGKILLed after 30 seconds. If one exits the others are stopped and the container
@@ -23,11 +30,6 @@
 # Beat is a process of its own, not a child of the worker, so a Beat crash restarts the
 # container.
 set -euo pipefail
-
-MODE="${1:-web}"
-if [ "$#" -gt 0 ]; then
-  shift
-fi
 
 APP_USER="${APP_USER:-appuser}"
 
@@ -39,7 +41,7 @@ log() {
 # receives signals itself. runuser forks and SIGKILLs the child 2 seconds after a
 # SIGTERM, which cuts graceful shutdown short.
 AS_APP=(
-  setpriv --reuid="${APP_USER}" --regid="${APP_USER}" --init-groups --
+  setpriv --no-new-privs --reuid="${APP_USER}" --regid="${APP_USER}" --init-groups --
   env HOME="/home/${APP_USER}" USER="${APP_USER}"
 )
 
@@ -77,9 +79,12 @@ prepare_data_dir() {
   sqlite_dir="$(dirname "${sqlite_file}")"
   media_dir="${MEDIA_ROOT:-/app/data/media}"
   mkdir -p "${sqlite_dir}" "${media_dir}/objects"
-  chown -R "${APP_USER}:${APP_USER}" "${sqlite_dir}" "${media_dir}"
-  if [ "${sqlite_dir}" = "/app/data" ] && [ -z "${POSTGRES_DATABASE_URL:-}" ]; then
-    log "INFO: For persistent data when using --rm, run with a named volume: -v storage-service-data:/app/data"
+  # chown only while root. The re-exec below is the only caller that passes this.
+  if [ "${1:-}" = "chown" ]; then
+    chown -R "${APP_USER}:${APP_USER}" "${sqlite_dir}" "${media_dir}"
+    if [ "${sqlite_dir}" = "/app/data" ] && [ -z "${POSTGRES_DATABASE_URL:-}" ]; then
+      log "INFO: For persistent data when using --rm, run with a named volume: -v storage-service-data:/app/data"
+    fi
   fi
 }
 
@@ -242,6 +247,24 @@ supervise() {
   fi
   exit "${status}"
 }
+
+# Root only chowns /app/data, then replaces itself with this script as appuser.
+# Later commands run directly: setpriv from a non-root uid fails.
+if [ "$(id -u)" -eq 0 ]; then
+  # Internal re-exec marker, not a setting. Unset-only default so it stays out of the env registry.
+  if [ "${STORAGE_ENTRYPOINT_DROPPED-}" = 1 ]; then
+    log "ERROR: still root after setpriv --no-new-privs."
+    exit 1
+  fi
+  prepare_data_dir chown
+  exec "${AS_APP[@]}" env STORAGE_ENTRYPOINT_DROPPED=1 bash "$0" "$@"
+fi
+AS_APP=()
+
+MODE="${1:-web}"
+if [ "$#" -gt 0 ]; then
+  shift
+fi
 
 case "${MODE}" in
   web)
