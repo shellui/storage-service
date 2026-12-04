@@ -22,6 +22,7 @@ See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog
 
 ### 🔒 Security
 
+- `shellui-django` 0.10.3 records each Shellui admin browser session. Identity logout, `access_denied`, or `invalid_grant` deletes that session. A `staff_revoked` logout also sets `is_active`, `is_staff`, and `is_superuser` to false, and the next sign-in leaves the user off until an operator sets `is_active`. Run `migrate` for `0002_adminssosession` (`shellui_admin_sso_adminssosession`).
 - Renaming a folder checks write access on every object under the prefix. A denial returns 403 `path_access_denied` and leaves the names unchanged.
 - `POST /storage/v1/access/grant` with `subject_type` `group` returns 400 `group_grants_unsupported`. Group membership is not applied.
 - The production image still starts as root only to `chown` the data directory, then runs gunicorn and Celery as `appuser`. `USER` stays unset so existing Coolify volumes keep working. Trivy `DS-0002` remains a known exception.
