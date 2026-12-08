@@ -25,7 +25,7 @@ dependencies = [
     "sqlparse==0.6.1",
     "celery==5.7.0",
     "djangorestframework-simplejwt==5.5.1",
-    "shellui-django[mcp,otel]==0.10.3",
+    "shellui-django[mcp,otel]==0.10.4",
 ]
 
 [dependency-groups]
