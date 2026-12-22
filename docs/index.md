@@ -26,7 +26,7 @@ Your product stays in the shell. storage-service does not replace identity-servi
 
 ## What it stores and serves
 
-Each company has one system bucket named `company`. The first request that needs it creates that bucket. Arbitrary bucket names are still disabled on `POST /storage/v1/bucket`; company owners register external read-only connector mounts with `POST /storage/v1/connector` instead.
+Each company has one system bucket named `company`. The first request that needs it creates that bucket. Arbitrary bucket names are still disabled on `POST /storage/v1/bucket`; company owners register external read-only connector mounts with `POST /storage/v1/connector` instead. Each Shellui app can also keep JSON and files in an isolated app bucket under `/storage/v1/apps`.
 
 A file is a `StorageObject`: a path such as `docs/report.pdf`, a size, a MIME type, an owner, and a blob key in the backend. Folders are prefixes. An empty folder is a marker object named `.emptyFolderPlaceholder`.
 
@@ -82,6 +82,7 @@ Pick the row that matches what you are doing:
 | Run it locally | [Run storage-service](getting-started.md) |
 | Set environment variables | [Configuration](configuration.md) |
 | See how files and folders are stored | [Buckets, folders, and files](buckets-and-objects.md) |
+| Store JSON and files for one app | [App storage](app-storage.md) |
 | Share a folder inside the company | [Access grants](access.md) |
 | Send one file to someone without an account | [Share links](sharing.md) |
 | Set a company or per-user cap | [Quotas](quotas.md) |

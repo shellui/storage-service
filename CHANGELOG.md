@@ -18,6 +18,21 @@ Notable changes to this project. Format: [Keep a Changelog](http://keepachangelo
 See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog-emoji/master/CHANGELOG.md
 -->
 
+## [0.12.0] - 2026-12-22
+
+### ✨ Feature
+
+- Per-app JSON documents and files live in isolated `kind=app` buckets under `/storage/v1/apps`. The first write creates the bucket. Generic object routes, WebDAV, share links, grants, and MCP tools do not list or open those buckets. JSON writes support `If-Match` and `If-None-Match`. Company owners and staff can clear company or all scopes and delete the bucket. `GET /storage/v1/quota` and `GET /storage/v1/stats` include `by_app`. Django admin can edit per-company app limits. Migration `0009_app_buckets`.
+- `GET /storage/v1/stats` omits app object names from `recent` and `by_bucket`. Members see only company plus their own `me` usage in `by_app`. MCP agents receive an empty `by_app` list. App storage writes and deletes do not emit generic storage webhooks.
+
+### 🐛 Bug Fixes
+
+- Concurrent JSON `PUT` creates for the same key roll back the duplicate insert to a savepoint, then overwrite or return 412. The request no longer fails with HTTP 500.
+
+### 🔒 Security
+
+- Django 6.1.4, including the 6.1.3 security fixes reported by `pip-audit`. `shellui-django` 0.10.3 still declares `django==6.1.3`, so the lockfile overrides that pin. CI audits the hashed `uv export` with `pip-audit --disable-pip`.
+
 ## [0.11.5] - 2026-12-04
 
 ### 🔒 Security

@@ -111,8 +111,14 @@ S3 settings apply when `STORAGE_BACKEND=s3`. `AWS_STORAGE_BUCKET_NAME` is requir
 | `DEFAULT_USER_QUOTA_BYTES` | `0` | Default per-user cap. `0` leaves the per-user cap off |
 | `MAX_UPLOAD_BYTES` | `5G` | Hard cap for one upload. The service checks `Content-Length` before reading the body and streams the bytes to storage. A bucket `file_size_limit` cannot raise it. Multipart form uploads may declare up to 1 MiB above the cap for form framing |
 | `DATA_UPLOAD_MAX_MEMORY_SIZE` | `12M` | Django in-memory request limit for non-file fields. Upload bytes are streamed to storage and are not held up to `MAX_UPLOAD_BYTES` in the worker |
+| `STORAGE_APP_DEFAULT_BUCKET_CAP_PERCENT` | `10` | Default per-app bucket cap as a percent of the company quota when `CompanyQuota.app_max_bucket_bytes` is null |
+| `STORAGE_APP_READ_RATE_LIMIT` | `120` | App storage reads per `(company, user, app)` in one window |
+| `STORAGE_APP_WRITE_RATE_LIMIT` | `60` | App storage writes per `(company, user, app)` in one window |
+| `STORAGE_APP_RATE_WINDOW_SECONDS` | `60` | Rate-limit window for app storage |
+| `STORAGE_APP_JSON_MAX_DEPTH` | `32` | Maximum nesting depth of an app JSON document |
+| `STORAGE_APP_MAX_FILE_PATH_LENGTH` | `512` | Maximum relative path length for an app file |
 
-Staff and company owners can replace the company and per-user caps over the API. See [Quotas](quotas.md).
+Staff and company owners can replace the company and per-user caps over the API. Django admin can edit the per-company app storage limits. See [Quotas](quotas.md) and [App storage](app-storage.md).
 
 ## WebDAV
 

@@ -1,11 +1,11 @@
 [project]
 name = "storage-service"
-version = "0.11.5"
+version = "0.12.0"
 description = "File storage service for uploading, storing, and serving large files"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
-    "django==6.1.3",
+    "django==6.1.4",
     "djangorestframework==3.18.3",
     "drf-spectacular==0.30.0",
     "drf-spectacular-sidecar==2026.10.1",
@@ -33,4 +33,7 @@ dev = []
 
 [tool.uv]
 package = false
+# shellui-django 0.10.3 still pins django==6.1.3. Django 6.1.4 is the security
+# release for CVE-2026-132092 and the other 6.1.3 advisories that pip-audit reports.
+override-dependencies = ["django==6.1.4"]
 

@@ -11,7 +11,7 @@ from django.db.models import Count, Q, Sum
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 
-from .models import Bucket, CompanyQuota, StorageObject
+from .models import Bucket, BucketKind, CompanyQuota, StorageObject
 
 DOCUMENT_MIME_PREFIXES = (
     'application/pdf',
@@ -82,11 +82,29 @@ def _iso(value) -> str | None:
     return str(value)
 
 
+def _by_app_rows(
+    *,
+    company_id: int | None,
+    user_id: int | None,
+    include_all_users: bool,
+) -> list[dict[str, Any]]:
+    from .app_buckets import by_app_stats
+
+    return by_app_stats(
+        company_id=company_id,
+        user_id=user_id,
+        include_all_users=include_all_users,
+    )
+
+
 def build_storage_stats(
     *,
     recent_limit: int = 25,
     days: int = 14,
     company_id: int | None = None,
+    user_id: int | None = None,
+    include_all_users: bool = False,
+    include_by_app: bool = True,
 ) -> dict[str, Any]:
     """
     Aggregate upload statistics.
@@ -107,6 +125,8 @@ def build_storage_stats(
         objects = objects.filter(company_id=company_id)
         buckets = buckets.filter(company_id=company_id)
         quotas_qs = quotas_qs.filter(company_id=company_id)
+    listed_objects = objects.exclude(bucket__kind=BucketKind.APP)
+    listed_buckets = buckets.exclude(kind=BucketKind.APP)
 
     totals = objects.aggregate(object_count=Count('id'), total_bytes=Sum('size'))
     object_count = totals['object_count'] or 0
@@ -123,7 +143,7 @@ def build_storage_stats(
         row['total_bytes_display'] = human_bytes(row['total_bytes'])
 
     by_bucket = list(
-        objects.values('bucket__name', 'bucket__company_id')
+        listed_objects.values('bucket__name', 'bucket__company_id')
         .annotate(object_count=Count('id'), total_bytes=Sum('size'))
         .order_by('-total_bytes')[:20]
     )
@@ -203,7 +223,7 @@ def build_storage_stats(
             }
         )
 
-    recent = list(objects.select_related('bucket').order_by('-created_at')[:recent_limit])
+    recent = list(listed_objects.select_related('bucket').order_by('-created_at')[:recent_limit])
     recent_rows = [
         {
             'id': str(obj.id),
@@ -226,7 +246,7 @@ def build_storage_stats(
         'object_count': object_count,
         'total_bytes': total_bytes,
         'total_bytes_display': human_bytes(total_bytes),
-        'bucket_count': buckets.count(),
+        'bucket_count': listed_buckets.count(),
         'company_count': objects.values('company_id').distinct().count(),
         'document_count': doc_agg['count'] or 0,
         'document_bytes': doc_agg['bytes'] or 0,
@@ -238,6 +258,15 @@ def build_storage_stats(
         'bytes_7d_display': human_bytes(bytes_7d),
         'by_company': by_company,
         'by_bucket': by_bucket,
+        'by_app': (
+            _by_app_rows(
+                company_id=company_id,
+                user_id=user_id,
+                include_all_users=include_all_users,
+            )
+            if include_by_app
+            else []
+        ),
         'by_mime': top_mime,
         'by_family': by_family,
         'quotas': quotas,

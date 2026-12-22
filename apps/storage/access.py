@@ -58,6 +58,16 @@ def access_summary(bucket: Bucket) -> dict:
                 'share with access grants. Nested items inherit the parent folder\'s permissions.'
             ),
         }
+    if bucket.kind == BucketKind.APP:
+        return {
+            'audience': 'app',
+            'readers': 'none',
+            'writers': 'none',
+            'owner_id': None,
+            'shareable': False,
+            'grants_enabled': False,
+            'description': 'App storage. Use /storage/v1/apps, not the generic object routes.',
+        }
     provider = (bucket.connector_provider or 'connector').strip() or 'connector'
     return {
         'audience': 'connector',
@@ -174,6 +184,8 @@ def path_access_summary(
 def display_name_for_bucket(bucket: Bucket) -> str:
     if bucket.kind == BucketKind.COMPANY:
         return 'Company files'
+    if bucket.kind == BucketKind.APP:
+        return (bucket.app_name or bucket.app_id or bucket.name).strip() or bucket.name
     provider = (bucket.connector_provider or 'connector').strip() or 'connector'
     return f'{provider} files'
 
@@ -344,6 +356,7 @@ def _kind_default_allows(principal, bucket: Bucket, *, required: str) -> bool:
         # External mounts are read-only for company members.
         return required == StorageAccessGrant.Permission.READ
 
+    # App buckets are isolated from generic ACL, grants, and share links.
     return False
 
 
@@ -538,7 +551,11 @@ def list_accessible_buckets(principal) -> list[Bucket]:
     company_id = require_company_id(principal)
     ensure_company_bucket(company_id=company_id, principal=principal)
 
-    buckets = list(Bucket.objects.filter(company_id=company_id).order_by('kind', 'name'))
+    buckets = list(
+        Bucket.objects.filter(company_id=company_id)
+        .exclude(kind=BucketKind.APP)
+        .order_by('kind', 'name')
+    )
     return [b for b in buckets if can_access_bucket(principal, b)]
 
 
@@ -553,6 +570,9 @@ def get_accessible_bucket(principal, name: str, *, write: bool = False, admin: b
         bucket = Bucket.objects.get(company_id=company_id, name=name)
     except Bucket.DoesNotExist as exc:
         raise StorageError('Bucket not found', status=404, code='bucket_not_found') from exc
+
+    if bucket.kind == BucketKind.APP:
+        raise StorageError('Bucket not found', status=404, code='bucket_not_found')
 
     assert_can_access_bucket(principal, bucket, write=write, admin=admin)
     return bucket

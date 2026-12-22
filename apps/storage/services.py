@@ -88,9 +88,14 @@ def require_company_id(principal) -> int:
 def get_bucket_for_company(company_id: int, name: str) -> Bucket:
     """Internal lookup by company + name (no ACL). Prefer get_accessible_bucket in request paths."""
     try:
-        return Bucket.objects.get(company_id=company_id, name=name)
+        bucket = Bucket.objects.get(company_id=company_id, name=name)
     except Bucket.DoesNotExist as exc:
         raise StorageError('Bucket not found', status=404, code='bucket_not_found') from exc
+    from .models import BucketKind
+
+    if bucket.kind == BucketKind.APP:
+        raise StorageError('Bucket not found', status=404, code='bucket_not_found')
+    return bucket
 
 
 def serialize_bucket(bucket: Bucket, *, principal=None) -> dict:
@@ -973,6 +978,11 @@ def resolve_item_by_id(principal, object_id: str) -> dict:
 
     company_id = getattr(principal, 'company_id', None)
     if company_id is not None and int(obj.company_id) != int(company_id):
+        raise StorageError('Object not found', status=404, code='object_not_found')
+
+    from .models import BucketKind
+
+    if obj.bucket.kind == BucketKind.APP:
         raise StorageError('Object not found', status=404, code='object_not_found')
 
     assert_can_access_path(

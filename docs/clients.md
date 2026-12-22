@@ -21,7 +21,7 @@ The routes exist when `WEBDAV_ENABLED` is true (the default). The prefix is `WEB
 
 You can also send `Authorization: Bearer your_access_token_here` instead of Basic auth. The username is not checked. The password, or the bearer token, is.
 
-Paths look like `/dav/company/folder/file.ext`. The company bucket is created on first use. `MKCOL` creates a folder with the same `.emptyFolderPlaceholder` marker as the REST API, private to the creator unless a parent folder already has grants. `PROPFIND`, `GET`, and `PUT` use the same path checks as `/storage/v1/`. Another user's private folder is 403.
+Paths look like `/dav/company/folder/file.ext`. The company bucket is created on first use. App buckets are not mounted on WebDAV. `MKCOL` creates a folder with the same `.emptyFolderPlaceholder` marker as the REST API, private to the creator unless a parent folder already has grants. `PROPFIND`, `GET`, and `PUT` use the same path checks as `/storage/v1/`. Another user's private folder is 403.
 
 A desktop file manager, an OS WebDAV mount, or a sync tool can use these settings. Shellui does not require a specific client.
 
