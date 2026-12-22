@@ -481,6 +481,66 @@ def _count_json_keys(bucket: Bucket, prefix: str) -> int:
     return StorageObject.objects.filter(bucket=bucket, name__startswith=prefix, name__endswith='.json').count()
 
 
+def _overwrite_json_document(
+    *,
+    existing: StorageObject,
+    bucket: Bucket,
+    company_id: int,
+    owner_id: int | None,
+    app_id: str,
+    scope: str,
+    object_name: str,
+    encoded: bytes,
+    etag: str,
+) -> tuple[StorageObject, str]:
+    replacing = existing.size
+    _assert_store(
+        company_id=company_id,
+        user_id=owner_id,
+        size=len(encoded),
+        replacing=replacing,
+    )
+    assert_app_bucket_capacity(bucket, additional_bytes=len(encoded), replacing_bytes=replacing)
+    new_id = uuid.uuid4()
+    new_key = build_storage_key(
+        company_id=company_id,
+        bucket_name=bucket.name,
+        object_name=object_name,
+        object_id=new_id,
+    )
+    old_key = existing.storage_key
+    try:
+        _save_bytes(new_key, encoded)
+        existing.size = len(encoded)
+        existing.etag = etag
+        existing.mime_type = 'application/json'
+        existing.storage_key = new_key
+        existing.version = int(existing.version or 1) + 1
+        existing.metadata = {'app_id': app_id, 'scope': scope, 'kind': 'json'}
+        existing.save(
+            update_fields=[
+                'size',
+                'etag',
+                'mime_type',
+                'storage_key',
+                'version',
+                'metadata',
+                'updated_at',
+            ]
+        )
+        apply_usage_delta(
+            company_id=company_id,
+            user_id=owner_id,
+            delta=len(encoded) - replacing,
+        )
+    except Exception:
+        _delete_blob_quietly(new_key)
+        raise
+    if old_key and old_key != new_key:
+        _delete_blob_on_commit(old_key)
+    return existing, new_key
+
+
 def put_json_document(
     *,
     principal,
@@ -544,118 +604,66 @@ def put_json_document(
                 new_key = storage_key
                 _save_bytes(storage_key, encoded)
                 try:
-                    obj = StorageObject.objects.create(
-                        id=object_id,
-                        bucket=bucket,
-                        name=object_name,
-                        company_id=company_id,
-                        owner_id=owner_id,
-                        size=len(encoded),
-                        etag=etag,
-                        mime_type='application/json',
-                        metadata={'app_id': app_id, 'scope': scope, 'kind': 'json'},
-                        storage_key=storage_key,
-                    )
+                    with transaction.atomic():
+                        obj = StorageObject.objects.create(
+                            id=object_id,
+                            bucket=bucket,
+                            name=object_name,
+                            company_id=company_id,
+                            owner_id=owner_id,
+                            size=len(encoded),
+                            etag=etag,
+                            mime_type='application/json',
+                            metadata={'app_id': app_id, 'scope': scope, 'kind': 'json'},
+                            storage_key=storage_key,
+                        )
                 except IntegrityError as exc:
                     _delete_blob_quietly(storage_key)
                     new_key = None
-                    if parse_etag_list(if_none_match) == '*':
-                        raise StorageError(
-                            'Precondition failed.',
-                            status=412,
-                            code='precondition_failed',
-                        ) from exc
                     existing = (
                         StorageObject.objects.select_for_update()
                         .filter(bucket=bucket, name=object_name)
                         .first()
                     )
                     if existing is None:
+                        if parse_etag_list(if_none_match) == '*':
+                            raise StorageError(
+                                'Precondition failed.',
+                                status=412,
+                                code='precondition_failed',
+                            ) from exc
                         raise StorageError(
                             'The resource already exists',
                             status=400,
                             code='resource_already_exists',
                         ) from exc
+                    assert_preconditions(existing, if_match=if_match, if_none_match=if_none_match)
                     created = False
-                    replacing = existing.size
-                    _assert_store(
+                    obj, new_key = _overwrite_json_document(
+                        existing=existing,
+                        bucket=bucket,
                         company_id=company_id,
-                        user_id=owner_id,
-                        size=len(encoded),
-                        replacing=replacing,
-                    )
-                    new_id = uuid.uuid4()
-                    new_key = build_storage_key(
-                        company_id=company_id,
-                        bucket_name=bucket.name,
+                        owner_id=owner_id,
+                        app_id=app_id,
+                        scope=scope,
                         object_name=object_name,
-                        object_id=new_id,
+                        encoded=encoded,
+                        etag=etag,
                     )
-                    old_key = existing.storage_key
-                    _save_bytes(new_key, encoded)
-                    existing.size = len(encoded)
-                    existing.etag = etag
-                    existing.mime_type = 'application/json'
-                    existing.storage_key = new_key
-                    existing.version = int(existing.version or 1) + 1
-                    existing.metadata = {'app_id': app_id, 'scope': scope, 'kind': 'json'}
-                    existing.save(
-                        update_fields=[
-                            'size',
-                            'etag',
-                            'mime_type',
-                            'storage_key',
-                            'version',
-                            'metadata',
-                            'updated_at',
-                        ]
-                    )
-                    apply_usage_delta(
-                        company_id=company_id,
-                        user_id=owner_id,
-                        delta=len(encoded) - replacing,
-                    )
-                    if old_key and old_key != new_key:
-                        _delete_blob_on_commit(old_key)
-                    obj = existing
-                    new_key = None
                 else:
                     apply_usage_delta(company_id=company_id, user_id=owner_id, delta=len(encoded))
             else:
-                new_id = uuid.uuid4()
-                new_key = build_storage_key(
+                obj, new_key = _overwrite_json_document(
+                    existing=existing,
+                    bucket=bucket,
                     company_id=company_id,
-                    bucket_name=bucket.name,
+                    owner_id=owner_id,
+                    app_id=app_id,
+                    scope=scope,
                     object_name=object_name,
-                    object_id=new_id,
+                    encoded=encoded,
+                    etag=etag,
                 )
-                old_key = existing.storage_key
-                _save_bytes(new_key, encoded)
-                existing.size = len(encoded)
-                existing.etag = etag
-                existing.mime_type = 'application/json'
-                existing.storage_key = new_key
-                existing.version = int(existing.version or 1) + 1
-                existing.metadata = {'app_id': app_id, 'scope': scope, 'kind': 'json'}
-                existing.save(
-                    update_fields=[
-                        'size',
-                        'etag',
-                        'mime_type',
-                        'storage_key',
-                        'version',
-                        'metadata',
-                        'updated_at',
-                    ]
-                )
-                apply_usage_delta(
-                    company_id=company_id,
-                    user_id=owner_id,
-                    delta=len(encoded) - replacing,
-                )
-                if old_key and old_key != new_key:
-                    _delete_blob_on_commit(old_key)
-                obj = existing
             new_key = None
     except Exception:
         _delete_blob_quietly(new_key)
@@ -809,18 +817,19 @@ def put_file(
                 saved = default_storage.save(storage_key, source if isinstance(source, File) else File(source))
                 if existing is None:
                     try:
-                        obj = StorageObject.objects.create(
-                            id=object_id,
-                            bucket=bucket,
-                            name=object_name,
-                            company_id=company_id,
-                            owner_id=owner_id,
-                            size=size,
-                            etag=etag,
-                            mime_type=mime,
-                            metadata={'app_id': app_id, 'scope': scope, 'kind': 'file'},
-                            storage_key=saved,
-                        )
+                        with transaction.atomic():
+                            obj = StorageObject.objects.create(
+                                id=object_id,
+                                bucket=bucket,
+                                name=object_name,
+                                company_id=company_id,
+                                owner_id=owner_id,
+                                size=size,
+                                etag=etag,
+                                mime_type=mime,
+                                metadata={'app_id': app_id, 'scope': scope, 'kind': 'file'},
+                                storage_key=saved,
+                            )
                     except IntegrityError as exc:
                         _delete_blob_quietly(saved)
                         saved = None

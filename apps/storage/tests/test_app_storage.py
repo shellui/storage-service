@@ -6,6 +6,8 @@ import json
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.core.files.storage import default_storage
+from django.db.models.query import QuerySet
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
@@ -649,6 +651,70 @@ class AppStorageAPITests(TestCase):
             )
         self.assertEqual(exists.status_code, 400)
         self.assertEqual(exists.json()['error'], 'resource_already_exists')
+
+    def _hide_existing_json_once(self, object_name):
+        hidden = {'done': False}
+        real_first = QuerySet.first
+
+        def first(queryset):
+            obj = real_first(queryset)
+            if (
+                not hidden['done']
+                and isinstance(obj, StorageObject)
+                and obj.name == object_name
+            ):
+                hidden['done'] = True
+                return None
+            return obj
+
+        return patch.object(QuerySet, 'first', first)
+
+    def test_unconditional_json_put_recovers_from_real_duplicate_insert(self):
+        created = self._put_json('race', {'n': 1})
+        self.assertEqual(created.status_code, 201, created.content)
+        winner = StorageObject.objects.get(company_id=10, name='users/1/json/race.json')
+        winner_key = winner.storage_key
+        winner_size = winner.size
+
+        with self.captureOnCommitCallbacks(execute=True):
+            with self._hide_existing_json_once('users/1/json/race.json'):
+                updated = self._put_json('race', {'n': 2, 'ok': True})
+        self.assertEqual(updated.status_code, 200, updated.content)
+        self.assertNotEqual(updated.status_code, 500)
+
+        rows = list(StorageObject.objects.filter(company_id=10, name='users/1/json/race.json'))
+        self.assertEqual(len(rows), 1)
+        obj = rows[0]
+        self.assertEqual(obj.size, updated.json()['size'])
+        self.assertTrue(default_storage.exists(obj.storage_key))
+        self.assertFalse(default_storage.exists(winner_key))
+        fetched = self.client.get('/storage/v1/apps/notes/data/me/race', **self.member)
+        self.assertEqual(fetched.status_code, 200)
+        self.assertEqual(fetched.json()['value'], {'n': 2, 'ok': True})
+
+        quota = CompanyQuota.objects.get(company_id=10)
+        self.assertEqual(quota.used_bytes, obj.size)
+        self.assertNotEqual(quota.used_bytes, winner_size + obj.size)
+
+    def test_json_put_if_none_match_real_duplicate_insert_is_412(self):
+        created = self._put_json('race', {'n': 1})
+        self.assertEqual(created.status_code, 201, created.content)
+        winner = StorageObject.objects.get(company_id=10, name='users/1/json/race.json')
+        winner_key = winner.storage_key
+        winner_etag = winner.etag
+        quota_before = CompanyQuota.objects.get(company_id=10).used_bytes
+
+        with self.captureOnCommitCallbacks(execute=True):
+            with self._hide_existing_json_once('users/1/json/race.json'):
+                conflict = self._put_json('race', {'n': 2}, **{'If-None-Match': '*'})
+        self.assertEqual(conflict.status_code, 412, conflict.content)
+        self.assertEqual(conflict.json()['error'], 'precondition_failed')
+
+        obj = StorageObject.objects.get(company_id=10, name='users/1/json/race.json')
+        self.assertEqual(obj.etag, winner_etag)
+        self.assertEqual(obj.storage_key, winner_key)
+        self.assertTrue(default_storage.exists(winner_key))
+        self.assertEqual(CompanyQuota.objects.get(company_id=10).used_bytes, quota_before)
 
     def test_write_recreates_bucket_after_delete(self):
         self._put_json('prefs', {'theme': 'dark'})
