@@ -33,7 +33,7 @@ class StorageAdminSite(admin.AdminSite):
 
     def index(self, request, extra_context=None):
         extra_context = extra_context or {}
-        stats = build_storage_stats(recent_limit=8, days=14)
+        stats = build_storage_stats(recent_limit=8, days=14, include_all_users=True)
         extra_context.update(
             {
                 'storage_stats': stats,
@@ -43,7 +43,7 @@ class StorageAdminSite(admin.AdminSite):
         return super().index(request, extra_context=extra_context)
 
     def statistics_view(self, request):
-        stats = build_storage_stats(recent_limit=50, days=30)
+        stats = build_storage_stats(recent_limit=50, days=30, include_all_users=True)
         context = {
             **self.each_context(request),
             'title': 'Upload statistics',
@@ -69,6 +69,8 @@ class BucketAdmin(admin.ModelAdmin):
         'name',
         'kind',
         'company_id',
+        'app_id',
+        'app_name',
         'connector_provider',
         'owner_id',
         'public',
@@ -76,9 +78,8 @@ class BucketAdmin(admin.ModelAdmin):
         'created_at',
     )
     list_filter = ('kind', 'public', 'company_id', 'connector_provider')
-    search_fields = ('name', 'connector_provider')
+    search_fields = ('name', 'app_id', 'app_name', 'connector_provider')
     readonly_fields = ('id', 'created_at', 'updated_at')
-    # Only company + connector kinds remain on the model choices.
 
     @admin.display(description='Files')
     def file_count(self, obj):
@@ -189,10 +190,29 @@ class CompanyQuotaAdmin(admin.ModelAdmin):
         'max_display',
         'usage_pct',
         'max_bytes_per_user',
+        'app_max_document_bytes',
+        'app_max_keys_per_scope',
+        'app_max_file_bytes',
+        'app_max_bucket_bytes',
         'updated_at',
     )
     search_fields = ('company_id',)
     readonly_fields = ('used_bytes', 'updated_at')
+    fieldsets = (
+        (None, {'fields': ('company_id', 'max_bytes', 'used_bytes', 'max_bytes_per_user')}),
+        (
+            'App storage limits',
+            {
+                'fields': (
+                    'app_max_document_bytes',
+                    'app_max_keys_per_scope',
+                    'app_max_file_bytes',
+                    'app_max_bucket_bytes',
+                ),
+            },
+        ),
+        ('Timestamps', {'fields': ('updated_at',)}),
+    )
 
     @admin.display(description='Used', ordering='used_bytes')
     def used_display(self, obj):

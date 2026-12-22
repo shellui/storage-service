@@ -1,14 +1,19 @@
-"""Storage metadata models — blobs live in the configured Django storage backend."""
+"""Storage metadata models. Blobs live in the configured Django storage backend."""
 
 from __future__ import annotations
 
+import re
 import secrets
 import uuid
 
+from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import Q
 from django.utils import timezone
+
+# Marketplace-style app slug: one or two lowercase segments.
+APP_ID_RE = re.compile(r'^[a-z0-9-]+(/[a-z0-9-]+)?$')
 
 # Virtual folders are a StorageObject whose name ends with this marker.
 FOLDER_PLACEHOLDER_NAME = '.emptyFolderPlaceholder'
@@ -31,11 +36,19 @@ def folder_path_from_placeholder(object_name: str) -> str:
     return name
 
 
+def validate_app_id(value: str | None) -> None:
+    if value in (None, ''):
+        return
+    if not APP_ID_RE.fullmatch(value):
+        raise ValidationError('App id must match the marketplace slug format.')
+
+
 class BucketKind(models.TextChoices):
     """Fixed bucket types. Free-form user-created buckets are not supported."""
 
     COMPANY = 'company', 'Company'
     CONNECTOR = 'connector', 'External connector'
+    APP = 'app', 'App'
 
 
 class Bucket(models.Model):
@@ -46,6 +59,9 @@ class Bucket(models.Model):
     bucket is refined with ``StorageAccessGrant`` (folder / object).
 
     ``connector`` is reserved for future read-only mounts (SharePoint, Dropbox, …).
+
+    ``app`` is one bucket per ``(company_id, app_id)``, created on the app's first
+    write. Generic storage routes never list or open these buckets.
     """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -90,6 +106,15 @@ class Bucket(models.Model):
     )
     connector_retry_after = models.DateTimeField(null=True, blank=True)
     connector_credential_updated_at = models.DateTimeField(null=True, blank=True)
+    # Set only on kind=app. URLs use this id; ``name`` stays a slug for backends.
+    app_id = models.CharField(
+        max_length=80,
+        null=True,
+        blank=True,
+        validators=[validate_app_id],
+        help_text='App slug. Null on company and connector buckets.',
+    )
+    app_name = models.CharField(max_length=120, blank=True, default='')
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -99,11 +124,17 @@ class Bucket(models.Model):
                 fields=['company_id', 'name'],
                 name='storage_bucket_company_name_uniq',
             ),
+            models.UniqueConstraint(
+                fields=['company_id', 'app_id'],
+                condition=Q(app_id__isnull=False),
+                name='storage_bucket_company_app_id_uniq',
+            ),
         ]
         indexes = [
             models.Index(fields=['company_id', 'name']),
             models.Index(fields=['company_id', 'kind']),
             models.Index(fields=['company_id', 'owner_id']),
+            models.Index(fields=['company_id', 'app_id']),
         ]
         ordering = ['kind', 'name']
 
@@ -170,6 +201,27 @@ class CompanyQuota(models.Model):
         blank=True,
         validators=[MinValueValidator(0)],
         help_text='Optional default per-user quota for this company. Null/0 disables.',
+    )
+    app_max_document_bytes = models.PositiveIntegerField(
+        default=262144,
+        validators=[MinValueValidator(1)],
+        help_text='Max JSON document size in bytes for app storage.',
+    )
+    app_max_keys_per_scope = models.PositiveIntegerField(
+        default=100,
+        validators=[MinValueValidator(1)],
+        help_text='Max JSON keys in one app scope (company or one user).',
+    )
+    app_max_file_bytes = models.PositiveIntegerField(
+        default=26214400,
+        validators=[MinValueValidator(1)],
+        help_text='Max file size in bytes for app storage.',
+    )
+    app_max_bucket_bytes = models.BigIntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(1)],
+        help_text='Optional per-app bucket cap. Null uses STORAGE_APP_DEFAULT_BUCKET_CAP_PERCENT of the company quota.',
     )
     updated_at = models.DateTimeField(auto_now=True)
 

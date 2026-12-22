@@ -126,8 +126,8 @@ jobs:
 
       - name: Dependency vulnerabilities (pip-audit)
         run: |
-          uv export --frozen --no-dev --no-emit-project --no-hashes -o /tmp/requirements.txt
-          uvx pip-audit -r /tmp/requirements.txt
+          uv export --frozen --no-dev --no-emit-project -o /tmp/requirements.txt
+          uvx pip-audit -r /tmp/requirements.txt --disable-pip
 
       - name: Repo hygiene
         run: |

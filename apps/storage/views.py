@@ -1159,10 +1159,20 @@ class StatsView(APIView):
                 return _error(exc)
         days = int(request.query_params.get('days') or 14)
         days = max(1, min(days, 90))
+        from apps.authapi.agent_tokens import is_agent_principal
+
+        from .app_buckets import is_company_admin
+
+        agent = is_agent_principal(request.user)
         stats = build_storage_stats(
             recent_limit=25,
             days=days,
             company_id=company_id,
+            user_id=getattr(request.user, 'user_id', None),
+            include_all_users=(not agent) and (
+                bool(getattr(request.user, 'is_staff', False)) or is_company_admin(request.user)
+            ),
+            include_by_app=not agent,
         )
         return Response(stats)
 
@@ -1182,6 +1192,8 @@ class QuotaView(APIView):
         except StorageError as exc:
             return _error(exc)
         snap = snapshot(company_id, request.user.user_id)
+        from .app_buckets import by_app_stats, is_company_admin
+
         return Response(
             {
                 'company_id': snap.company_id,
@@ -1198,6 +1210,11 @@ class QuotaView(APIView):
                         max(0, snap.user_max - snap.user_used) if snap.user_max is not None else None
                     ),
                 },
+                'by_app': by_app_stats(
+                    company_id=company_id,
+                    user_id=request.user.user_id,
+                    include_all_users=is_company_admin(request.user),
+                ),
             }
         )
 

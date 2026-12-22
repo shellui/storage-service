@@ -6,7 +6,7 @@ from django.core.files.storage import default_storage
 from django.test import TestCase, override_settings
 
 from apps.actions.company_deletion import purge_company
-from apps.storage.models import Bucket, CompanyQuota, StorageObject
+from apps.storage.models import Bucket, BucketKind, CompanyQuota, StorageObject
 from apps.storage.services import upload_object
 
 
@@ -18,6 +18,19 @@ class StorageCompanyDeletionTests(TestCase):
 
     def test_purge_removes_files_and_rows(self):
         gone = self._file(7, 'a.txt')
+        app_bucket = Bucket.objects.create(
+            company_id=7,
+            name='app-notes-testhash',
+            kind=BucketKind.APP,
+            app_id='notes',
+            app_name='Notes',
+        )
+        upload_object(
+            bucket=app_bucket,
+            path='company/json/prefs.json',
+            fileobj=io.BytesIO(b'{"ok":true}'),
+            owner_id=None,
+        )
         kept = self._file(8, 'b.txt')
         self.assertTrue(default_storage.exists(gone.storage_key))
         purge_company(7)

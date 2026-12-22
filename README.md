@@ -48,7 +48,7 @@ Every setting is in [Configuration](docs/configuration.md).
 
 The handbook lives in [`docs/`](docs/index.md) and is published at [docs.shellui.com/storage](https://docs.shellui.com/storage).
 
-- [Buckets and objects](docs/buckets-and-objects.md), [downloads](docs/downloads.md) and [quotas](docs/quotas.md)
+- [Buckets and objects](docs/buckets-and-objects.md), [app storage](docs/app-storage.md), [downloads](docs/downloads.md) and [quotas](docs/quotas.md)
 - [Access grants](docs/access.md) and [share links](docs/sharing.md)
 - [Clients and WebDAV](docs/clients.md) and the [API](docs/api.md)
 - [JWT authentication](docs/authentication.md) and [security](docs/security.md)
