@@ -33,7 +33,7 @@ class StorageAdminSite(admin.AdminSite):
 
     def index(self, request, extra_context=None):
         extra_context = extra_context or {}
-        stats = build_storage_stats(recent_limit=8, days=14)
+        stats = build_storage_stats(recent_limit=8, days=14, include_all_users=True)
         extra_context.update(
             {
                 'storage_stats': stats,
@@ -43,7 +43,7 @@ class StorageAdminSite(admin.AdminSite):
         return super().index(request, extra_context=extra_context)
 
     def statistics_view(self, request):
-        stats = build_storage_stats(recent_limit=50, days=30)
+        stats = build_storage_stats(recent_limit=50, days=30, include_all_users=True)
         context = {
             **self.each_context(request),
             'title': 'Upload statistics',

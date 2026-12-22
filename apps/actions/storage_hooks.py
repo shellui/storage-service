@@ -5,7 +5,7 @@ from __future__ import annotations
 from django.dispatch import receiver
 
 from apps.actions.emit import emit_event_if_rules
-from apps.storage.models import FOLDER_PLACEHOLDER_NAME
+from apps.storage.models import FOLDER_PLACEHOLDER_NAME, Bucket, BucketKind
 from apps.storage.signals import storage_object_deleted, storage_object_uploaded
 
 
@@ -33,9 +33,23 @@ def _is_folder_placeholder(object_name: str) -> bool:
     return name == FOLDER_PLACEHOLDER_NAME or name.endswith(f'/{FOLDER_PLACEHOLDER_NAME}')
 
 
+def _is_app_bucket(*, bucket=None, company_id=None, bucket_name=None) -> bool:
+    if bucket is not None and getattr(bucket, 'kind', None) == BucketKind.APP:
+        return True
+    if company_id is None or not bucket_name:
+        return False
+    return Bucket.objects.filter(
+        company_id=int(company_id),
+        name=bucket_name,
+        kind=BucketKind.APP,
+    ).exists()
+
+
 @receiver(storage_object_uploaded)
 def actions_on_object_uploaded(sender, instance, created, request=None, **kwargs):
     if _is_folder_placeholder(instance.name):
+        return
+    if _is_app_bucket(bucket=getattr(instance, 'bucket', None)):
         return
     emit_event_if_rules(
         'storage.object.uploaded',
@@ -57,6 +71,8 @@ def actions_on_object_uploaded(sender, instance, created, request=None, **kwargs
 @receiver(storage_object_deleted)
 def actions_on_object_deleted(sender, bucket_name, object_name, company_id, mime_type, size, request=None, **kwargs):
     if _is_folder_placeholder(object_name):
+        return
+    if _is_app_bucket(company_id=company_id, bucket_name=bucket_name):
         return
     emit_event_if_rules(
         'storage.object.deleted',

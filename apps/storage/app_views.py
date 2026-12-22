@@ -351,6 +351,11 @@ class AppFileDetailView(APIView):
         responses={200: OpenApiTypes.OBJECT, 201: OpenApiTypes.OBJECT, **_APP_ERRORS},
     )
     def post(self, request, app_id, scope, path):
+        # POST /files/{scope}/delete with {"paths": [...]} is batch delete.
+        # A stored file named delete still uses GET, PUT, and DELETE on this path.
+        content_type = (request.content_type or '').split(';', 1)[0].strip().lower()
+        if path == 'delete' and content_type == 'application/json':
+            return AppFileBatchDeleteView().post(request, app_id, scope)
         return self._upload(request, app_id, scope, path, default_upsert=False)
 
     @extend_schema(
@@ -391,6 +396,7 @@ class AppFileDetailView(APIView):
 
 class AppFileBatchDeleteView(APIView):
     permission_classes = [IsAuthenticatedPrincipal]
+    parser_classes = [JSONParser]
 
     @extend_schema(
         tags=['app-storage'],
@@ -401,6 +407,13 @@ class AppFileBatchDeleteView(APIView):
     )
     def post(self, request, app_id, scope):
         body = request.data if isinstance(request.data, dict) else {}
+        if not body and request.body:
+            try:
+                parsed = json.loads(request.body.decode('utf-8'))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                parsed = {}
+            if isinstance(parsed, dict):
+                body = parsed
         paths = body.get('paths') or []
         if not isinstance(paths, list):
             return _error(StorageError('paths must be a list.', status=400, code='invalid_path'))

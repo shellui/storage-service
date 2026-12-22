@@ -1159,10 +1159,20 @@ class StatsView(APIView):
                 return _error(exc)
         days = int(request.query_params.get('days') or 14)
         days = max(1, min(days, 90))
+        from apps.authapi.agent_tokens import is_agent_principal
+
+        from .app_buckets import is_company_admin
+
+        agent = is_agent_principal(request.user)
         stats = build_storage_stats(
             recent_limit=25,
             days=days,
             company_id=company_id,
+            user_id=getattr(request.user, 'user_id', None),
+            include_all_users=(not agent) and (
+                bool(getattr(request.user, 'is_staff', False)) or is_company_admin(request.user)
+            ),
+            include_by_app=not agent,
         )
         return Response(stats)
 

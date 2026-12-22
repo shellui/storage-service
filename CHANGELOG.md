@@ -23,6 +23,7 @@ See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog
 ### ✨ Feature
 
 - Per-app JSON documents and files live in isolated `kind=app` buckets under `/storage/v1/apps`. The first write creates the bucket. Generic object routes, WebDAV, share links, grants, and MCP tools do not list or open those buckets. JSON writes support `If-Match` and `If-None-Match`. Company owners and staff can clear company or all scopes and delete the bucket. `GET /storage/v1/quota` and `GET /storage/v1/stats` include `by_app`. Django admin can edit per-company app limits. Migration `0009_app_buckets`.
+- `GET /storage/v1/stats` omits app object names from `recent` and `by_bucket`. Members see only company plus their own `me` usage in `by_app`. MCP agents receive an empty `by_app` list. App storage writes and deletes do not emit generic storage webhooks.
 
 ### 🔒 Security
 

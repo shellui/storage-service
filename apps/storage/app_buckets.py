@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import uuid
 from typing import Any, BinaryIO
@@ -20,7 +21,12 @@ from django.utils.text import slugify
 from .backends import build_storage_key, content_etag
 from .mime import normalize_mime_type
 from .models import APP_ID_RE, Bucket, BucketKind, CompanyQuota, StorageObject
-from .quotas import QuotaExceeded, apply_usage_delta, assert_can_store, get_or_create_company_quota
+from .quotas import (
+    QuotaExceeded,
+    apply_usage_delta,
+    assert_can_store,
+    get_or_create_company_quota,
+)
 from .services import (
     StorageError,
     _open_capped_upload,
@@ -28,6 +34,8 @@ from .services import (
     require_company_id,
 )
 from .signals import storage_object_uploaded
+
+logger = logging.getLogger(__name__)
 
 JSON_KEY_RE = re.compile(r'^[A-Za-z0-9._-]+$')
 SCOPE_COMPANY = 'company'
@@ -235,7 +243,52 @@ def check_rate_limit(*, company_id: int, user_id: int, app_id: str, write: bool)
         raise StorageError('Rate limit exceeded.', status=429, code='rate_limited')
 
 
+def _split_etag_list(value: str) -> list[str]:
+    tokens: list[str] = []
+    buf: list[str] = []
+    in_quotes = False
+    for char in value:
+        if char == '"':
+            in_quotes = not in_quotes
+            buf.append(char)
+            continue
+        if char == ',' and not in_quotes:
+            token = ''.join(buf).strip()
+            if token:
+                tokens.append(token)
+            buf = []
+            continue
+        buf.append(char)
+    token = ''.join(buf).strip()
+    if token:
+        tokens.append(token)
+    return tokens
+
+
+def _normalize_etag_token(token: str) -> tuple[bool, str]:
+    raw = token.strip()
+    weak = False
+    if raw.startswith('W/'):
+        weak = True
+        raw = raw[2:].strip()
+    if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+        raw = raw[1:-1]
+    return weak, raw
+
+
 def parse_etag_header(value: str | None) -> str | None:
+    """Return ``*``, a single opaque tag, or None. Prefer ``etag_header_matches`` for lists."""
+    parsed = parse_etag_list(value)
+    if parsed is None:
+        return None
+    if parsed == '*':
+        return '*'
+    if not parsed:
+        return None
+    return parsed[0][1]
+
+
+def parse_etag_list(value: str | None) -> str | list[tuple[bool, str]] | None:
     if value is None:
         return None
     raw = value.strip()
@@ -243,20 +296,22 @@ def parse_etag_header(value: str | None) -> str | None:
         return None
     if raw == '*':
         return '*'
-    if raw.startswith('W/'):
-        raw = raw[2:].strip()
-    if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
-        raw = raw[1:-1]
-    return raw
+    return [_normalize_etag_token(token) for token in _split_etag_list(raw)]
 
 
-def etag_matches(current: str, header_value: str | None) -> bool:
-    parsed = parse_etag_header(header_value)
+def etag_matches(current: str, header_value: str | None, *, weak: bool = False) -> bool:
+    parsed = parse_etag_list(header_value)
     if parsed is None:
         return True
     if parsed == '*':
         return True
-    return parsed == (current or '')
+    current = current or ''
+    for is_weak, tag in parsed:
+        if tag != current:
+            continue
+        if weak or not is_weak:
+            return True
+    return False
 
 
 def assert_preconditions(
@@ -265,29 +320,45 @@ def assert_preconditions(
     if_match: str | None,
     if_none_match: str | None,
 ) -> None:
-    none_match = parse_etag_header(if_none_match)
-    match = parse_etag_header(if_match)
+    none_match = parse_etag_list(if_none_match)
+    match = parse_etag_list(if_match)
+    current = (obj.etag or '') if obj is not None else ''
     if none_match == '*' and obj is not None:
         raise StorageError('Precondition failed.', status=412, code='precondition_failed')
     if match is not None:
         if obj is None:
             raise StorageError('Precondition failed.', status=412, code='precondition_failed')
-        if match != '*' and match != (obj.etag or ''):
+        if match != '*' and not etag_matches(current, if_match, weak=False):
             raise StorageError('Precondition failed.', status=412, code='precondition_failed')
-    if none_match not in {None, '*'} and obj is not None and none_match == (obj.etag or ''):
+    if none_match not in {None, '*'} and obj is not None and etag_matches(
+        current, if_none_match, weak=True
+    ):
         raise StorageError('Precondition failed.', status=412, code='precondition_failed')
 
 
-def json_depth(value: Any, depth: int = 1) -> int:
-    if isinstance(value, dict):
-        if not value:
-            return depth
-        return max(json_depth(item, depth + 1) for item in value.values())
-    if isinstance(value, list):
-        if not value:
-            return depth
-        return max(json_depth(item, depth + 1) for item in value)
-    return depth
+def json_exceeds_depth(value: Any, max_depth: int) -> bool:
+    stack: list[tuple[Any, int]] = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > max_depth:
+            return True
+        if isinstance(item, dict):
+            next_depth = depth + 1
+            if next_depth > max_depth and item:
+                return True
+            for child in item.values():
+                stack.append((child, next_depth))
+        elif isinstance(item, list):
+            next_depth = depth + 1
+            if next_depth > max_depth and item:
+                return True
+            for child in item:
+                stack.append((child, next_depth))
+    return False
+
+
+def _reject_json_constant(name: str):
+    raise ValueError(name)
 
 
 def parse_json_document(raw: bytes) -> tuple[Any, bytes]:
@@ -297,12 +368,20 @@ def parse_json_document(raw: bytes) -> tuple[Any, bytes]:
     except UnicodeDecodeError as exc:
         raise StorageError('JSON payload is not valid UTF-8.', status=400, code='invalid_json') from exc
     try:
-        value = json.loads(text)
-    except json.JSONDecodeError as exc:
+        value = json.loads(text, parse_constant=_reject_json_constant)
+    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
         raise StorageError('JSON payload is not valid.', status=400, code='invalid_json') from exc
-    if json_depth(value) > max_depth:
+    if json_exceeds_depth(value, max_depth):
         raise StorageError('JSON payload is nested too deeply.', status=400, code='invalid_json')
-    encoded = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    try:
+        encoded = json.dumps(
+            value,
+            ensure_ascii=False,
+            separators=(',', ':'),
+            allow_nan=False,
+        ).encode('utf-8')
+    except (ValueError, RecursionError) as exc:
+        raise StorageError('JSON payload is not valid.', status=400, code='invalid_json') from exc
     return value, encoded
 
 
@@ -361,6 +440,31 @@ def _save_bytes(storage_key: str, data: bytes) -> None:
     default_storage.save(storage_key, ContentFile(data))
 
 
+def _delete_blob_quietly(storage_key: str | None) -> None:
+    if not storage_key:
+        return
+    try:
+        if default_storage.exists(storage_key):
+            default_storage.delete(storage_key)
+    except Exception:
+        logger.exception('Failed to delete app storage blob %s', storage_key)
+
+
+def _delete_blob_on_commit(storage_key: str | None) -> None:
+    if not storage_key:
+        return
+    transaction.on_commit(lambda key=storage_key: _delete_blob_quietly(key))
+
+
+def lock_app_bucket(*, company_id: int, app_id: str, app_name: str = '') -> Bucket:
+    bucket = ensure_app_bucket(company_id=company_id, app_id=app_id, app_name=app_name)
+    try:
+        return Bucket.objects.select_for_update().get(pk=bucket.pk, kind=BucketKind.APP)
+    except Bucket.DoesNotExist:
+        bucket = ensure_app_bucket(company_id=company_id, app_id=app_id, app_name=app_name)
+        return Bucket.objects.select_for_update().get(pk=bucket.pk, kind=BucketKind.APP)
+
+
 def _assert_store(*, company_id: int, user_id: int | None, size: int, replacing: int) -> None:
     try:
         assert_can_store(
@@ -403,87 +507,159 @@ def put_json_document(
     if len(encoded) > int(quota.app_max_document_bytes):
         raise StorageError('JSON document is too large.', status=413, code='app_document_too_large')
 
-    bucket = ensure_app_bucket(company_id=company_id, app_id=app_id, app_name=app_name)
     owner_id = quota_owner_id(scope, principal)
     prefix = json_prefix(scope, principal)
+    new_key: str | None = None
 
-    with transaction.atomic():
-        existing = (
-            StorageObject.objects.select_for_update()
-            .filter(bucket=bucket, name=object_name)
-            .first()
-        )
-        assert_preconditions(existing, if_match=if_match, if_none_match=if_none_match)
-        created = existing is None
-        if created and _count_json_keys(bucket, prefix) >= int(quota.app_max_keys_per_scope):
-            raise StorageError('App key limit reached.', status=413, code='app_key_limit')
-        replacing = existing.size if existing is not None else 0
-        _assert_store(
-            company_id=company_id,
-            user_id=owner_id,
-            size=len(encoded),
-            replacing=replacing,
-        )
-        assert_app_bucket_capacity(bucket, additional_bytes=len(encoded), replacing_bytes=replacing)
-
-        etag = content_etag(encoded)
-        if existing is None:
-            object_id = uuid.uuid4()
-            storage_key = build_storage_key(
-                company_id=company_id,
-                bucket_name=bucket.name,
-                object_name=object_name,
-                object_id=object_id,
+    try:
+        with transaction.atomic():
+            bucket = lock_app_bucket(company_id=company_id, app_id=app_id, app_name=app_name)
+            existing = (
+                StorageObject.objects.select_for_update()
+                .filter(bucket=bucket, name=object_name)
+                .first()
             )
-            _save_bytes(storage_key, encoded)
-            obj = StorageObject.objects.create(
-                id=object_id,
-                bucket=bucket,
-                name=object_name,
-                company_id=company_id,
-                owner_id=owner_id,
-                size=len(encoded),
-                etag=etag,
-                mime_type='application/json',
-                metadata={'app_id': app_id, 'scope': scope, 'kind': 'json'},
-                storage_key=storage_key,
-            )
-            apply_usage_delta(company_id=company_id, user_id=owner_id, delta=len(encoded))
-        else:
-            new_id = uuid.uuid4()
-            new_key = build_storage_key(
-                company_id=company_id,
-                bucket_name=bucket.name,
-                object_name=object_name,
-                object_id=new_id,
-            )
-            old_key = existing.storage_key
-            _save_bytes(new_key, encoded)
-            existing.size = len(encoded)
-            existing.etag = etag
-            existing.mime_type = 'application/json'
-            existing.storage_key = new_key
-            existing.version = int(existing.version or 1) + 1
-            existing.metadata = {'app_id': app_id, 'scope': scope, 'kind': 'json'}
-            existing.save(
-                update_fields=[
-                    'size',
-                    'etag',
-                    'mime_type',
-                    'storage_key',
-                    'version',
-                    'metadata',
-                    'updated_at',
-                ]
-            )
-            apply_usage_delta(
+            assert_preconditions(existing, if_match=if_match, if_none_match=if_none_match)
+            created = existing is None
+            if created and _count_json_keys(bucket, prefix) >= int(quota.app_max_keys_per_scope):
+                raise StorageError('App key limit reached.', status=413, code='app_key_limit')
+            replacing = existing.size if existing is not None else 0
+            _assert_store(
                 company_id=company_id,
                 user_id=owner_id,
-                delta=len(encoded) - replacing,
+                size=len(encoded),
+                replacing=replacing,
             )
-            if old_key and old_key != new_key:
-                default_storage.delete(old_key)
-            obj = existing
+            assert_app_bucket_capacity(bucket, additional_bytes=len(encoded), replacing_bytes=replacing)
+
+            etag = content_etag(encoded)
+            if existing is None:
+                object_id = uuid.uuid4()
+                storage_key = build_storage_key(
+                    company_id=company_id,
+                    bucket_name=bucket.name,
+                    object_name=object_name,
+                    object_id=object_id,
+                )
+                new_key = storage_key
+                _save_bytes(storage_key, encoded)
+                try:
+                    obj = StorageObject.objects.create(
+                        id=object_id,
+                        bucket=bucket,
+                        name=object_name,
+                        company_id=company_id,
+                        owner_id=owner_id,
+                        size=len(encoded),
+                        etag=etag,
+                        mime_type='application/json',
+                        metadata={'app_id': app_id, 'scope': scope, 'kind': 'json'},
+                        storage_key=storage_key,
+                    )
+                except IntegrityError as exc:
+                    _delete_blob_quietly(storage_key)
+                    new_key = None
+                    if parse_etag_list(if_none_match) == '*':
+                        raise StorageError(
+                            'Precondition failed.',
+                            status=412,
+                            code='precondition_failed',
+                        ) from exc
+                    existing = (
+                        StorageObject.objects.select_for_update()
+                        .filter(bucket=bucket, name=object_name)
+                        .first()
+                    )
+                    if existing is None:
+                        raise StorageError(
+                            'The resource already exists',
+                            status=400,
+                            code='resource_already_exists',
+                        ) from exc
+                    created = False
+                    replacing = existing.size
+                    _assert_store(
+                        company_id=company_id,
+                        user_id=owner_id,
+                        size=len(encoded),
+                        replacing=replacing,
+                    )
+                    new_id = uuid.uuid4()
+                    new_key = build_storage_key(
+                        company_id=company_id,
+                        bucket_name=bucket.name,
+                        object_name=object_name,
+                        object_id=new_id,
+                    )
+                    old_key = existing.storage_key
+                    _save_bytes(new_key, encoded)
+                    existing.size = len(encoded)
+                    existing.etag = etag
+                    existing.mime_type = 'application/json'
+                    existing.storage_key = new_key
+                    existing.version = int(existing.version or 1) + 1
+                    existing.metadata = {'app_id': app_id, 'scope': scope, 'kind': 'json'}
+                    existing.save(
+                        update_fields=[
+                            'size',
+                            'etag',
+                            'mime_type',
+                            'storage_key',
+                            'version',
+                            'metadata',
+                            'updated_at',
+                        ]
+                    )
+                    apply_usage_delta(
+                        company_id=company_id,
+                        user_id=owner_id,
+                        delta=len(encoded) - replacing,
+                    )
+                    if old_key and old_key != new_key:
+                        _delete_blob_on_commit(old_key)
+                    obj = existing
+                    new_key = None
+                else:
+                    apply_usage_delta(company_id=company_id, user_id=owner_id, delta=len(encoded))
+            else:
+                new_id = uuid.uuid4()
+                new_key = build_storage_key(
+                    company_id=company_id,
+                    bucket_name=bucket.name,
+                    object_name=object_name,
+                    object_id=new_id,
+                )
+                old_key = existing.storage_key
+                _save_bytes(new_key, encoded)
+                existing.size = len(encoded)
+                existing.etag = etag
+                existing.mime_type = 'application/json'
+                existing.storage_key = new_key
+                existing.version = int(existing.version or 1) + 1
+                existing.metadata = {'app_id': app_id, 'scope': scope, 'kind': 'json'}
+                existing.save(
+                    update_fields=[
+                        'size',
+                        'etag',
+                        'mime_type',
+                        'storage_key',
+                        'version',
+                        'metadata',
+                        'updated_at',
+                    ]
+                )
+                apply_usage_delta(
+                    company_id=company_id,
+                    user_id=owner_id,
+                    delta=len(encoded) - replacing,
+                )
+                if old_key and old_key != new_key:
+                    _delete_blob_on_commit(old_key)
+                obj = existing
+            new_key = None
+    except Exception:
+        _delete_blob_quietly(new_key)
+        raise
 
     storage_object_uploaded.send(
         sender=StorageObject,
@@ -556,15 +732,24 @@ def delete_json_document(
     scope = validate_scope(scope)
     object_name = json_object_name(scope, principal, key)
     check_rate_limit(company_id=company_id, user_id=user_id, app_id=app_id, write=True)
-    bucket = get_app_bucket(company_id=company_id, app_id=app_id)
-    if bucket is None:
-        raise StorageError('JSON document not found.', status=404, code='not_found')
-    obj = StorageObject.objects.filter(bucket=bucket, name=object_name).first()
-    if obj is None:
-        raise StorageError('JSON document not found.', status=404, code='not_found')
-    assert_preconditions(obj, if_match=if_match, if_none_match=None)
-    delete_object(obj, request=request)
-    _delete_bucket_if_empty(bucket)
+    with transaction.atomic():
+        bucket = (
+            Bucket.objects.select_for_update()
+            .filter(company_id=company_id, kind=BucketKind.APP, app_id=app_id)
+            .first()
+        )
+        if bucket is None:
+            raise StorageError('JSON document not found.', status=404, code='not_found')
+        obj = (
+            StorageObject.objects.select_for_update()
+            .filter(bucket=bucket, name=object_name)
+            .first()
+        )
+        if obj is None:
+            raise StorageError('JSON document not found.', status=404, code='not_found')
+        assert_preconditions(obj, if_match=if_match, if_none_match=None)
+        delete_object(obj, request=request)
+        _delete_bucket_if_empty(bucket)
 
 
 def put_file(
@@ -596,67 +781,82 @@ def put_file(
         raise
 
     try:
-        bucket = ensure_app_bucket(company_id=company_id, app_id=app_id, app_name=app_name)
         owner_id = quota_owner_id(scope, principal)
         mime = normalize_mime_type(content_type, object_name)
-        with transaction.atomic():
-            existing = (
-                StorageObject.objects.select_for_update()
-                .filter(bucket=bucket, name=object_name)
-                .first()
-            )
-            if existing is not None and not upsert:
-                raise StorageError('The resource already exists', status=400, code='resource_already_exists')
-            replacing = existing.size if existing is not None else 0
-            _assert_store(company_id=company_id, user_id=owner_id, size=size, replacing=replacing)
-            assert_app_bucket_capacity(bucket, additional_bytes=size, replacing_bytes=replacing)
-            created = existing is None
-            object_id = uuid.uuid4()
-            storage_key = build_storage_key(
-                company_id=company_id,
-                bucket_name=bucket.name,
-                object_name=object_name,
-                object_id=object_id,
-            )
-            source.seek(0)
-            saved = default_storage.save(storage_key, source if isinstance(source, File) else File(source))
-            if existing is None:
-                obj = StorageObject.objects.create(
-                    id=object_id,
-                    bucket=bucket,
-                    name=object_name,
+        saved = None
+        try:
+            with transaction.atomic():
+                bucket = lock_app_bucket(company_id=company_id, app_id=app_id, app_name=app_name)
+                existing = (
+                    StorageObject.objects.select_for_update()
+                    .filter(bucket=bucket, name=object_name)
+                    .first()
+                )
+                if existing is not None and not upsert:
+                    raise StorageError('The resource already exists', status=400, code='resource_already_exists')
+                replacing = existing.size if existing is not None else 0
+                _assert_store(company_id=company_id, user_id=owner_id, size=size, replacing=replacing)
+                assert_app_bucket_capacity(bucket, additional_bytes=size, replacing_bytes=replacing)
+                created = existing is None
+                object_id = uuid.uuid4()
+                storage_key = build_storage_key(
                     company_id=company_id,
-                    owner_id=owner_id,
-                    size=size,
-                    etag=etag,
-                    mime_type=mime,
-                    metadata={'app_id': app_id, 'scope': scope, 'kind': 'file'},
-                    storage_key=saved,
+                    bucket_name=bucket.name,
+                    object_name=object_name,
+                    object_id=object_id,
                 )
-                apply_usage_delta(company_id=company_id, user_id=owner_id, delta=size)
-            else:
-                old_key = existing.storage_key
-                existing.size = size
-                existing.etag = etag
-                existing.mime_type = mime
-                existing.storage_key = saved
-                existing.version = int(existing.version or 1) + 1
-                existing.metadata = {'app_id': app_id, 'scope': scope, 'kind': 'file'}
-                existing.save(
-                    update_fields=[
-                        'size',
-                        'etag',
-                        'mime_type',
-                        'storage_key',
-                        'version',
-                        'metadata',
-                        'updated_at',
-                    ]
-                )
-                apply_usage_delta(company_id=company_id, user_id=owner_id, delta=size - replacing)
-                if old_key and old_key != saved:
-                    default_storage.delete(old_key)
-                obj = existing
+                source.seek(0)
+                saved = default_storage.save(storage_key, source if isinstance(source, File) else File(source))
+                if existing is None:
+                    try:
+                        obj = StorageObject.objects.create(
+                            id=object_id,
+                            bucket=bucket,
+                            name=object_name,
+                            company_id=company_id,
+                            owner_id=owner_id,
+                            size=size,
+                            etag=etag,
+                            mime_type=mime,
+                            metadata={'app_id': app_id, 'scope': scope, 'kind': 'file'},
+                            storage_key=saved,
+                        )
+                    except IntegrityError as exc:
+                        _delete_blob_quietly(saved)
+                        saved = None
+                        raise StorageError(
+                            'The resource already exists',
+                            status=400,
+                            code='resource_already_exists',
+                        ) from exc
+                    apply_usage_delta(company_id=company_id, user_id=owner_id, delta=size)
+                else:
+                    old_key = existing.storage_key
+                    existing.size = size
+                    existing.etag = etag
+                    existing.mime_type = mime
+                    existing.storage_key = saved
+                    existing.version = int(existing.version or 1) + 1
+                    existing.metadata = {'app_id': app_id, 'scope': scope, 'kind': 'file'}
+                    existing.save(
+                        update_fields=[
+                            'size',
+                            'etag',
+                            'mime_type',
+                            'storage_key',
+                            'version',
+                            'metadata',
+                            'updated_at',
+                        ]
+                    )
+                    apply_usage_delta(company_id=company_id, user_id=owner_id, delta=size - replacing)
+                    if old_key and old_key != saved:
+                        _delete_blob_on_commit(old_key)
+                    obj = existing
+                saved = None
+        except Exception:
+            _delete_blob_quietly(saved)
+            raise
         storage_object_uploaded.send(
             sender=StorageObject,
             instance=obj,
@@ -721,14 +921,23 @@ def delete_file(*, principal, app_id: str, scope: str, path: str, request=None) 
     scope = validate_scope(scope)
     object_name = file_object_name(scope, principal, path)
     check_rate_limit(company_id=company_id, user_id=user_id, app_id=app_id, write=True)
-    bucket = get_app_bucket(company_id=company_id, app_id=app_id)
-    if bucket is None:
-        raise StorageError('File not found.', status=404, code='not_found')
-    obj = StorageObject.objects.filter(bucket=bucket, name=object_name).first()
-    if obj is None:
-        raise StorageError('File not found.', status=404, code='not_found')
-    delete_object(obj, request=request)
-    _delete_bucket_if_empty(bucket)
+    with transaction.atomic():
+        bucket = (
+            Bucket.objects.select_for_update()
+            .filter(company_id=company_id, kind=BucketKind.APP, app_id=app_id)
+            .first()
+        )
+        if bucket is None:
+            raise StorageError('File not found.', status=404, code='not_found')
+        obj = (
+            StorageObject.objects.select_for_update()
+            .filter(bucket=bucket, name=object_name)
+            .first()
+        )
+        if obj is None:
+            raise StorageError('File not found.', status=404, code='not_found')
+        delete_object(obj, request=request)
+        _delete_bucket_if_empty(bucket)
 
 
 def delete_files(*, principal, app_id: str, scope: str, paths: list[str], request=None) -> list[str]:
@@ -749,11 +958,20 @@ def _bytes_for_prefix(bucket: Bucket, prefix: str) -> int:
     return int(total or 0)
 
 
+def _visible_object_count(bucket: Bucket, *, user_id: int, include_all_users: bool) -> int:
+    qs = bucket.files.all()
+    if include_all_users:
+        return qs.count()
+    return qs.filter(
+        Q(name__startswith='company/') | Q(name__startswith=user_scope_prefix(user_id))
+    ).count()
+
+
 def usage_breakdown(bucket: Bucket, *, user_id: int, include_all_users: bool) -> dict:
     company_bytes = _bytes_for_prefix(bucket, 'company/')
     user_bytes = _bytes_for_prefix(bucket, user_scope_prefix(user_id))
     all_users_bytes = _bytes_for_prefix(bucket, 'users/')
-    total_bytes = bucket_used_bytes(bucket)
+    total_bytes = bucket_used_bytes(bucket) if include_all_users else company_bytes + user_bytes
     payload = {
         'app_id': bucket.app_id,
         'app_name': bucket.app_name or '',
@@ -761,7 +979,9 @@ def usage_breakdown(bucket: Bucket, *, user_id: int, include_all_users: bool) ->
         'company_bytes': company_bytes,
         'user_bytes': user_bytes,
         'total_bytes': total_bytes,
-        'object_count': bucket.files.count(),
+        'object_count': _visible_object_count(
+            bucket, user_id=user_id, include_all_users=include_all_users
+        ),
         'updated_at': isoformat(bucket.updated_at),
     }
     if include_all_users:
@@ -794,10 +1014,15 @@ def app_usage_summary(*, principal, app_id: str) -> dict:
             'total_bytes': 0,
             'limit_bytes': cap,
         }
+    user_bytes = _bytes_for_prefix(bucket, user_scope_prefix(user_id))
+    company_bytes = _bytes_for_prefix(bucket, 'company/')
+    total_bytes = (
+        bucket_used_bytes(bucket) if is_company_admin(principal) else user_bytes + company_bytes
+    )
     return {
-        'user_bytes': _bytes_for_prefix(bucket, user_scope_prefix(user_id)),
-        'company_bytes': _bytes_for_prefix(bucket, 'company/'),
-        'total_bytes': bucket_used_bytes(bucket),
+        'user_bytes': user_bytes,
+        'company_bytes': company_bytes,
+        'total_bytes': total_bytes,
         'limit_bytes': cap,
     }
 
@@ -812,7 +1037,7 @@ def _visible_browse_prefixes(principal) -> list[str] | None:
 def _browse_allowed(principal, object_name: str) -> bool:
     allowed = _visible_browse_prefixes(principal)
     if allowed is None:
-        return object_name.startswith('company/') or object_name.startswith('users/')
+        return object_name.startswith(('company/', 'users/'))
     return any(object_name.startswith(prefix) for prefix in allowed)
 
 
@@ -822,10 +1047,9 @@ def browse_listing(*, principal, app_id: str, prefix: str = '') -> dict:
     app_id = validate_app_id_value(app_id)
     check_rate_limit(company_id=company_id, user_id=user_id, app_id=app_id, write=False)
     prefix = validate_browse_prefix(prefix)
-    if prefix and not _browse_allowed(principal, prefix if prefix.endswith('/') else prefix + '/'):
-        # Allow listing a file's parent only when the prefix itself is visible.
-        if not _browse_allowed(principal, prefix):
-            raise StorageError('Forbidden.', status=403, code='forbidden')
+    visible_prefix = prefix if (not prefix or prefix.endswith('/')) else prefix + '/'
+    if prefix and not _browse_allowed(principal, visible_prefix) and not _browse_allowed(principal, prefix):
+        raise StorageError('Forbidden.', status=403, code='forbidden')
     bucket = get_app_bucket(company_id=company_id, app_id=app_id)
     entries: list[dict] = []
     if bucket is None:
@@ -836,13 +1060,6 @@ def browse_listing(*, principal, app_id: str, prefix: str = '') -> dict:
     names = list(bucket.files.order_by('name').values_list('name', 'size', 'etag', 'mime_type', 'updated_at'))
     visible = [row for row in names if _browse_allowed(principal, row[0])]
     if not prefix:
-        folders = {'company'}
-        user_ids = set()
-        for name, *_rest in visible:
-            if name.startswith('users/'):
-                parts = name.split('/')
-                if len(parts) >= 2:
-                    user_ids.add(parts[1])
         entries.append({'name': 'company', 'path': 'company', 'type': 'folder'})
         if is_company_admin(principal):
             entries.append({'name': 'users', 'path': 'users', 'type': 'folder'})
@@ -932,8 +1149,10 @@ def _delete_objects(qs, *, request=None) -> int:
 
 
 def _delete_bucket_if_empty(bucket: Bucket) -> None:
-    if not bucket.files.exists():
-        bucket.delete()
+    with transaction.atomic():
+        locked = Bucket.objects.select_for_update().filter(pk=bucket.pk).first()
+        if locked is not None and not locked.files.exists():
+            locked.delete()
 
 
 def clear_app_scope(*, principal, app_id: str, scope: str, request=None) -> dict:
@@ -946,18 +1165,23 @@ def clear_app_scope(*, principal, app_id: str, scope: str, request=None) -> dict
     if scope in {SCOPE_COMPANY, 'all'} and not is_company_admin(principal):
         raise StorageError('Company owner or staff required.', status=403, code='forbidden')
     check_rate_limit(company_id=company_id, user_id=user_id, app_id=app_id, write=True)
-    bucket = get_app_bucket(company_id=company_id, app_id=app_id)
-    if bucket is None:
-        return {'deleted': 0, 'scope': scope}
-    if scope == SCOPE_ME:
-        qs = bucket.files.filter(name__startswith=user_scope_prefix(user_id))
-    elif scope == SCOPE_COMPANY:
-        qs = bucket.files.filter(name__startswith='company/')
-    else:
-        qs = bucket.files.all()
-    deleted = _delete_objects(qs, request=request)
-    _delete_bucket_if_empty(bucket)
-    return {'deleted': deleted, 'scope': scope}
+    with transaction.atomic():
+        bucket = (
+            Bucket.objects.select_for_update()
+            .filter(company_id=company_id, kind=BucketKind.APP, app_id=app_id)
+            .first()
+        )
+        if bucket is None:
+            return {'deleted': 0, 'scope': scope}
+        if scope == SCOPE_ME:
+            qs = bucket.files.filter(name__startswith=user_scope_prefix(user_id))
+        elif scope == SCOPE_COMPANY:
+            qs = bucket.files.filter(name__startswith='company/')
+        else:
+            qs = bucket.files.all()
+        deleted = _delete_objects(qs, request=request)
+        _delete_bucket_if_empty(bucket)
+        return {'deleted': deleted, 'scope': scope}
 
 
 def delete_app_bucket(*, principal, app_id: str, request=None) -> dict:
@@ -967,12 +1191,17 @@ def delete_app_bucket(*, principal, app_id: str, request=None) -> dict:
     if not is_company_admin(principal):
         raise StorageError('Company owner or staff required.', status=403, code='forbidden')
     check_rate_limit(company_id=company_id, user_id=user_id, app_id=app_id, write=True)
-    bucket = get_app_bucket(company_id=company_id, app_id=app_id)
-    if bucket is None:
-        raise StorageError('App bucket not found.', status=404, code='not_found')
-    deleted = _delete_objects(bucket.files.all(), request=request)
-    bucket.delete()
-    return {'deleted': deleted}
+    with transaction.atomic():
+        bucket = (
+            Bucket.objects.select_for_update()
+            .filter(company_id=company_id, kind=BucketKind.APP, app_id=app_id)
+            .first()
+        )
+        if bucket is None:
+            raise StorageError('App bucket not found.', status=404, code='not_found')
+        deleted = _delete_objects(bucket.files.all(), request=request)
+        bucket.delete()
+        return {'deleted': deleted}
 
 
 def by_app_stats(*, company_id: int | None, user_id: int | None, include_all_users: bool) -> list[dict]:

@@ -29,7 +29,7 @@ A JSON `<key>` is 1 to 128 characters matching `^[A-Za-z0-9._-]+$`. Leading dots
 
 `DELETE` removes the document. Optional `If-Match` applies.
 
-The payload must be UTF-8 JSON, at most `app_max_document_bytes` (default 256 KB), and nested at most `STORAGE_APP_JSON_MAX_DEPTH` (default 32). Each scope holds at most `app_max_keys_per_scope` keys (default 100).
+The payload must be UTF-8 JSON, at most `app_max_document_bytes` (default 256 KB), and nested at most `STORAGE_APP_JSON_MAX_DEPTH` (default 32). `NaN` and `Infinity` are rejected. Each scope holds at most `app_max_keys_per_scope` keys (default 100).
 
 ## Files
 
@@ -37,13 +37,15 @@ The payload must be UTF-8 JSON, at most `app_max_document_bytes` (default 256 KB
 
 `POST` creates a file. `PUT` replaces it. `upsert=true` lets `POST` replace. The body is raw bytes or a multipart file. Size is capped by `app_max_file_bytes` (default 25 MB).
 
-`GET` downloads the file. `DELETE` removes one path. `POST /storage/v1/apps/{app_id}/files/{scope}/delete` with `{"paths": ["a.txt"]}` removes several.
+`GET` downloads the file. `DELETE` removes one path.
 
 ## Usage, browse, clear
 
-`GET /storage/v1/apps` lists app buckets for the company with usage. Owners and staff also see `all_users_bytes`.
+`GET /storage/v1/apps` lists app buckets for the company with usage. For a member, `total_bytes` and `object_count` cover `company` plus that member's `me` scope. Owners and staff also see `all_users_bytes` and company-wide totals.
 
-`GET /storage/v1/apps/{app_id}/usage` returns `user_bytes`, `company_bytes`, `total_bytes`, and `limit_bytes`.
+`GET /storage/v1/apps/{app_id}/usage` returns `user_bytes`, `company_bytes`, `total_bytes`, and `limit_bytes`. For a member, `total_bytes` is `user_bytes` plus `company_bytes`. Owners and staff see the full bucket total.
+
+`POST /storage/v1/apps/{app_id}/files/{scope}/delete` with `{"paths": ["a.txt"]}` removes several files. A stored file named `delete` is still available with `GET`, `PUT`, and `DELETE` on that path.
 
 `GET /storage/v1/apps/{app_id}/browse` is a read-only listing for Files. Members see `company/` and `users/<me>/`. Owners and staff see every `users/` folder. `GET /storage/v1/apps/{app_id}/browse/{path}` downloads a visible file.
 
@@ -67,4 +69,4 @@ JSON errors use machine codes in `error`:
 | `app_document_too_large`, `app_file_too_large`, `app_key_limit`, `app_bucket_quota_exceeded`, `company_quota_exceeded`, `user_quota_exceeded` | 413 |
 | `rate_limited` | 429 |
 
-`GET /storage/v1/quota` and `GET /storage/v1/stats` include a `by_app` array so Admin and Settings can show per-app usage.
+`GET /storage/v1/quota` and `GET /storage/v1/stats` include a `by_app` array so Admin and Settings can show per-app usage. `GET /storage/v1/stats` omits app object names from `recent` and `by_bucket`. MCP agents receive an empty `by_app` list. App storage writes and deletes do not emit generic storage webhooks.

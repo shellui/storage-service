@@ -10,8 +10,16 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from apps.actions.company_deletion import purge_company
-from apps.storage.app_buckets import app_bucket_name
-from apps.storage.models import Bucket, BucketKind, CompanyQuota, StorageObject, UserQuota
+from apps.actions.models import ActionOutbox, ActionRule
+from apps.storage.app_buckets import app_bucket_name, parse_etag_list
+from apps.storage.models import (
+    Bucket,
+    BucketKind,
+    CompanyQuota,
+    StorageObject,
+    UserQuota,
+)
+from apps.storage.stats import build_storage_stats
 from apps.storage.tests.test_storage import make_token
 
 
@@ -463,9 +471,19 @@ class AppStorageAPITests(TestCase):
         row = listed.json()[0]
         self.assertEqual(row['app_id'], 'notes')
         self.assertIn('all_users_bytes', row)
+        self.assertGreater(row['all_users_bytes'], 0)
 
         member_list = self.client.get('/storage/v1/apps', **self.member)
-        self.assertNotIn('all_users_bytes', member_list.json()[0])
+        member_row = member_list.json()[0]
+        self.assertNotIn('all_users_bytes', member_row)
+        self.assertEqual(member_row['total_bytes'], member_row['company_bytes'] + member_row['user_bytes'])
+        self.assertLess(member_row['total_bytes'], row['total_bytes'])
+
+        usage = self.client.get('/storage/v1/apps/notes/usage', **self.member)
+        self.assertEqual(
+            usage.json()['total_bytes'],
+            usage.json()['user_bytes'] + usage.json()['company_bytes'],
+        )
 
         stats = self.client.get('/storage/v1/stats', **self.member)
         self.assertEqual(stats.status_code, 200)
@@ -483,6 +501,165 @@ class AppStorageAPITests(TestCase):
         limited = self._put_json('c', {'n': 3})
         self.assertEqual(limited.status_code, 429)
         self.assertEqual(limited.json()['error'], 'rate_limited')
+
+    def test_stats_hides_other_users_app_objects(self):
+        self._put_json('secretkey', {'mine': True}, scope='me')
+        self.client.put(
+            '/storage/v1/apps/notes/data/me/theirkey',
+            data=b'{"theirs":true}',
+            content_type='application/json',
+            **self.other,
+        )
+        member_stats = self.client.get('/storage/v1/stats', **self.member)
+        self.assertEqual(member_stats.status_code, 200)
+        body = member_stats.json()
+        dumped = json.dumps(body)
+        self.assertNotIn('theirkey', dumped)
+        self.assertNotIn('users/2/', dumped)
+        self.assertFalse(any(row.get('bucket', '').startswith('app-') for row in body['recent']))
+        self.assertFalse(any(str(row.get('bucket__name', '')).startswith('app-') for row in body['by_bucket']))
+        member_app = next(item for item in body['by_app'] if item['app_id'] == 'notes')
+        self.assertNotIn('all_users_bytes', member_app)
+        self.assertEqual(member_app['total_bytes'], member_app['company_bytes'] + member_app['user_bytes'])
+
+        with patch('apps.authapi.agent_tokens.is_agent_principal', return_value=True):
+            agent_stats = self.client.get('/storage/v1/stats', **self.member)
+        self.assertEqual(agent_stats.status_code, 200)
+        self.assertEqual(agent_stats.json()['by_app'], [])
+        self.assertNotIn('theirkey', json.dumps(agent_stats.json()))
+
+        built = build_storage_stats(company_id=10, user_id=1, include_all_users=False)
+        self.assertFalse(any('users/2/' in (row.get('name') or '') for row in built['recent']))
+
+    def test_deep_json_nan_and_infinity_are_invalid(self):
+        nested = '[' * 800 + '0' + ']' * 800
+        deep = self.client.put(
+            '/storage/v1/apps/notes/data/me/deep',
+            data=nested.encode(),
+            content_type='application/json',
+            **self.member,
+        )
+        self.assertEqual(deep.status_code, 400, deep.content)
+        self.assertEqual(deep.json()['error'], 'invalid_json')
+
+        objects = '{"n":' * 600 + '1' + '}' * 600
+        deep_obj = self.client.put(
+            '/storage/v1/apps/notes/data/me/deepobj',
+            data=objects.encode(),
+            content_type='application/json',
+            **self.member,
+        )
+        self.assertEqual(deep_obj.status_code, 400)
+        self.assertEqual(deep_obj.json()['error'], 'invalid_json')
+
+        for raw in (b'NaN', b'Infinity', b'-Infinity', b'{"n": NaN}'):
+            response = self.client.put(
+                '/storage/v1/apps/notes/data/me/nan',
+                data=raw,
+                content_type='application/json',
+                **self.member,
+            )
+            self.assertEqual(response.status_code, 400, raw)
+            self.assertEqual(response.json()['error'], 'invalid_json')
+
+    def test_if_match_accepts_etag_list(self):
+        created = self._put_json('doc', {'n': 1})
+        etag = created.json()['etag']
+        parsed = parse_etag_list(f'"nope", W/"{etag}"')
+        self.assertEqual(parsed[1], (True, etag))
+        weak = self._put_json('doc', {'n': 2}, **{'If-Match': f'"deadbeef", "{etag}"'})
+        self.assertEqual(weak.status_code, 200, weak.content)
+
+    def test_file_named_delete_is_reachable(self):
+        uploaded = self.client.put(
+            '/storage/v1/apps/notes/files/me/delete',
+            data=b'keep-me',
+            content_type='text/plain',
+            **self.member,
+        )
+        self.assertEqual(uploaded.status_code, 201, uploaded.content)
+        downloaded = self.client.get('/storage/v1/apps/notes/files/me/delete', **self.member)
+        self.assertEqual(downloaded.status_code, 200)
+        self.assertEqual(b''.join(downloaded.streaming_content), b'keep-me')
+        gone = self.client.delete('/storage/v1/apps/notes/files/me/delete', **self.member)
+        self.assertEqual(gone.status_code, 200)
+
+        self.client.put(
+            '/storage/v1/apps/notes/files/company/a.txt',
+            data=b'a',
+            content_type='text/plain',
+            **self.member,
+        )
+        batch = self.client.post(
+            '/storage/v1/apps/notes/files/company/delete',
+            data={'paths': ['a.txt']},
+            format='json',
+            **self.member,
+        )
+        self.assertEqual(batch.status_code, 200)
+        self.assertEqual(batch.json()['deleted'], ['a.txt'])
+
+    def test_app_writes_do_not_emit_storage_webhooks(self):
+        ActionRule.objects.create(
+            company_id=10,
+            name='uploads',
+            event_type='storage.object.uploaded',
+            config={'url': 'https://example.com/hook'},
+        )
+        ActionRule.objects.create(
+            company_id=10,
+            name='deletes',
+            event_type='storage.object.deleted',
+            config={'url': 'https://example.com/hook'},
+        )
+        created = self._put_json('prefs', {'theme': 'dark'}, scope='me')
+        self.assertEqual(created.status_code, 201)
+        self.client.delete('/storage/v1/apps/notes/data/me/prefs', **self.member)
+        self.assertFalse(ActionOutbox.objects.filter(company_id=10).exists())
+
+        company_upload = self.client.post(
+            '/storage/v1/object/company/hook.txt',
+            data=b'hello',
+            content_type='text/plain',
+            **self.member,
+        )
+        self.assertEqual(company_upload.status_code, 200)
+        self.assertTrue(ActionOutbox.objects.filter(company_id=10).exists())
+
+    def test_concurrent_create_integrity_error_is_not_500(self):
+        from django.db import IntegrityError
+
+        with patch(
+            'apps.storage.app_buckets.StorageObject.objects.create',
+            side_effect=IntegrityError('duplicate'),
+        ):
+            conflict = self._put_json('race', {'n': 1}, **{'If-None-Match': '*'})
+        self.assertEqual(conflict.status_code, 412)
+        self.assertEqual(conflict.json()['error'], 'precondition_failed')
+
+        with patch(
+            'apps.storage.app_buckets.StorageObject.objects.create',
+            side_effect=IntegrityError('duplicate'),
+        ):
+            exists = self.client.post(
+                '/storage/v1/apps/notes/files/me/race.txt',
+                data=b'abc',
+                content_type='text/plain',
+                **self.member,
+            )
+        self.assertEqual(exists.status_code, 400)
+        self.assertEqual(exists.json()['error'], 'resource_already_exists')
+
+    def test_write_recreates_bucket_after_delete(self):
+        self._put_json('prefs', {'theme': 'dark'})
+        deleted = self.client.delete('/storage/v1/apps/notes/bucket', **self.owner)
+        self.assertEqual(deleted.status_code, 200)
+        again = self._put_json('prefs', {'theme': 'light'})
+        self.assertEqual(again.status_code, 201, again.content)
+        self.assertTrue(Bucket.objects.filter(company_id=10, app_id='notes').exists())
+        self.assertTrue(
+            StorageObject.objects.filter(company_id=10, name='users/1/json/prefs.json').exists()
+        )
 
     def test_company_deletion_removes_app_buckets(self):
         self._put_json('prefs', {'theme': 'dark'})

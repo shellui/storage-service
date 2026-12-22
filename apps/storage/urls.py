@@ -29,11 +29,6 @@ urlpatterns = [
         name='app-json-detail',
     ),
     re_path(
-        rf'^apps/{_APP_ID}/files/{_SCOPE}/delete$',
-        app_views.AppFileBatchDeleteView.as_view(),
-        name='app-file-batch-delete',
-    ),
-    re_path(
         rf'^apps/{_APP_ID}/files/{_SCOPE}$',
         app_views.AppFileListView.as_view(),
         name='app-file-list',
