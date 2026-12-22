@@ -1,9 +1,48 @@
 from django.urls import path, re_path
 
-from . import views
+from . import app_views, views
+
+# App ids may contain one slash (`acme/notes`). Keep this ahead of generic object routes.
+_APP_ID = r'(?P<app_id>[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?)'
+_SCOPE = r'(?P<scope>company|me)'
 
 urlpatterns = [
     path('health', views.HealthView.as_view(), name='storage-health'),
+    path('apps', app_views.AppBucketListView.as_view(), name='app-bucket-list'),
+    re_path(rf'^apps/{_APP_ID}/usage$', app_views.AppUsageView.as_view(), name='app-usage'),
+    re_path(rf'^apps/{_APP_ID}/browse$', app_views.AppBrowseView.as_view(), name='app-browse'),
+    re_path(
+        rf'^apps/{_APP_ID}/browse/(?P<path>.+)$',
+        app_views.AppBrowseFileView.as_view(),
+        name='app-browse-file',
+    ),
+    re_path(rf'^apps/{_APP_ID}/clear$', app_views.AppClearView.as_view(), name='app-clear'),
+    re_path(rf'^apps/{_APP_ID}/bucket$', app_views.AppBucketDeleteView.as_view(), name='app-bucket-delete'),
+    re_path(
+        rf'^apps/{_APP_ID}/data/{_SCOPE}$',
+        app_views.AppJsonListView.as_view(),
+        name='app-json-list',
+    ),
+    re_path(
+        rf'^apps/{_APP_ID}/data/{_SCOPE}/(?P<key>[^/]+)$',
+        app_views.AppJsonDetailView.as_view(),
+        name='app-json-detail',
+    ),
+    re_path(
+        rf'^apps/{_APP_ID}/files/{_SCOPE}/delete$',
+        app_views.AppFileBatchDeleteView.as_view(),
+        name='app-file-batch-delete',
+    ),
+    re_path(
+        rf'^apps/{_APP_ID}/files/{_SCOPE}$',
+        app_views.AppFileListView.as_view(),
+        name='app-file-list',
+    ),
+    re_path(
+        rf'^apps/{_APP_ID}/files/{_SCOPE}/(?P<path>.+)$',
+        app_views.AppFileDetailView.as_view(),
+        name='app-file-detail',
+    ),
     path('bucket', views.BucketListCreateView.as_view(), name='bucket-list'),
     path('bucket/<slug:bucket_id>', views.BucketDetailView.as_view(), name='bucket-detail'),
     path('bucket/<slug:bucket_id>/empty', views.BucketEmptyView.as_view(), name='bucket-empty'),

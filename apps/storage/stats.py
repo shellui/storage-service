@@ -82,6 +82,12 @@ def _iso(value) -> str | None:
     return str(value)
 
 
+def _by_app_rows(*, company_id: int | None) -> list[dict[str, Any]]:
+    from .app_buckets import by_app_stats
+
+    return by_app_stats(company_id=company_id, user_id=None, include_all_users=True)
+
+
 def build_storage_stats(
     *,
     recent_limit: int = 25,
@@ -238,6 +244,7 @@ def build_storage_stats(
         'bytes_7d_display': human_bytes(bytes_7d),
         'by_company': by_company,
         'by_bucket': by_bucket,
+        'by_app': _by_app_rows(company_id=company_id),
         'by_mime': top_mime,
         'by_family': by_family,
         'quotas': quotas,

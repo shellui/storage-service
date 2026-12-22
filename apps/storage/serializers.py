@@ -314,6 +314,7 @@ class QuotaSerializer(serializers.Serializer):
     company_id = serializers.IntegerField()
     company = QuotaBytesSerializer()
     user = QuotaBytesSerializer()
+    by_app = serializers.ListField(child=serializers.DictField(), required=False)
 
 
 class CompanyQuotaUpdateSerializer(serializers.Serializer):

@@ -1182,6 +1182,8 @@ class QuotaView(APIView):
         except StorageError as exc:
             return _error(exc)
         snap = snapshot(company_id, request.user.user_id)
+        from .app_buckets import by_app_stats, is_company_admin
+
         return Response(
             {
                 'company_id': snap.company_id,
@@ -1198,6 +1200,11 @@ class QuotaView(APIView):
                         max(0, snap.user_max - snap.user_used) if snap.user_max is not None else None
                     ),
                 },
+                'by_app': by_app_stats(
+                    company_id=company_id,
+                    user_id=request.user.user_id,
+                    include_all_users=is_company_admin(request.user),
+                ),
             }
         )
 

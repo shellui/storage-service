@@ -18,6 +18,12 @@ Notable changes to this project. Format: [Keep a Changelog](http://keepachangelo
 See for sample https://raw.githubusercontent.com/favoloso/conventional-changelog-emoji/master/CHANGELOG.md
 -->
 
+## [Unreleased]
+
+### ✨ Feature
+
+- Per-app JSON documents and files live in isolated `kind=app` buckets under `/storage/v1/apps`. The first write creates the bucket. Generic object routes, WebDAV, share links, grants, and MCP tools do not list or open those buckets. JSON writes support `If-Match` and `If-None-Match`. Company owners and staff can clear company or all scopes and delete the bucket. `GET /storage/v1/quota` and `GET /storage/v1/stats` include `by_app`. Django admin can edit per-company app limits. Migration `0009_app_buckets`.
+
 ## [0.11.5] - 2026-12-04
 
 ### 🔒 Security

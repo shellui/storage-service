@@ -4,7 +4,7 @@ description: The company bucket, folder prefixes, uploads, and the signals that 
 
 # Buckets, folders, and files
 
-A company has one bucket. Files live at paths inside it. This page is how those rows are created, listed, moved, and removed.
+A company has one files bucket. Files live at paths inside it. This page is how those rows are created, listed, moved, and removed. App JSON and files live in separate app buckets; see [App storage](app-storage.md).
 
 You call the API with `Authorization: Bearer your_access_token_here`. The token comes from identity-service and must include `company_id`. Who may see a path after it exists is in [Access grants](access.md).
 
@@ -12,7 +12,7 @@ You call the API with `Authorization: Bearer your_access_token_here`. The token 
 
 The bucket name is `company`. The first request that needs it creates the row and emits `storage.bucket.created`, attributed to the caller who provisioned it. `GET /storage/v1/bucket` lists the buckets that caller may see. `GET /storage/v1/bucket/company` returns one bucket.
 
-`POST /storage/v1/bucket` returns 403 `bucket_create_disabled`. `PUT` and `DELETE` on a bucket return 403 `bucket_immutable`. You do not add a second bucket for a project or a user.
+`POST /storage/v1/bucket` returns 403 `bucket_create_disabled`. `PUT` and `DELETE` on a bucket return 403 `bucket_immutable`. You do not add a second files bucket for a project or a user. App storage creates its own `kind=app` buckets on first write. Those buckets are omitted from `GET /storage/v1/bucket`.
 
 `public` on the bucket is always false. `GET /storage/v1/object/public/…` returns 403 `public_download_disabled`. Anonymous download uses a [share link](sharing.md).
 
